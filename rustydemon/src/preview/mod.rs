@@ -61,6 +61,8 @@ mod m3_tests;
 pub mod messiah;
 pub mod model3d;
 pub mod model_d2r;
+#[cfg(test)]
+mod obj_export_tests;
 pub mod pcx;
 pub mod pow;
 pub mod tex;
@@ -454,7 +456,12 @@ pub fn encode_obj_with_materials(
     let mut mtl = String::new();
     let _ = writeln!(mtl, "# rustydemon material export");
     for (i, mat) in mesh.materials.iter().enumerate() {
-        let mat_name = format!("material_{i}");
+        // Named after the file: two exports brought into one scene keep
+        // their own materials.
+        let mat_name = format!("{stem}_{i}");
+        let through_alpha = mesh.batches.iter().any(|b| {
+            b.material_id as usize == i && matches!(b.blend, Blend::AlphaKey | Blend::Alpha)
+        });
         let _ = writeln!(mtl, "\nnewmtl {mat_name}");
         if let Some(rgba) = &mat.rgba {
             let tex_name = format!("{stem}_tex{i}.png");
@@ -464,6 +471,9 @@ pub fn encode_obj_with_materials(
             std::fs::write(&tex_path, &png)
                 .map_err(|e| format!("write {}: {e}", tex_path.display()))?;
             let _ = writeln!(mtl, "map_Kd {tex_name}");
+            if through_alpha {
+                let _ = writeln!(mtl, "map_d {tex_name}");
+            }
         }
     }
 
@@ -487,9 +497,9 @@ pub fn encode_obj_with_materials(
     // Group faces by batch so each batch gets its material assignment.
     for (bi, batch) in mesh.batches.iter().enumerate() {
         let mat_name = if (batch.material_id as usize) < mesh.materials.len() {
-            format!("material_{}", batch.material_id)
+            format!("{stem}_{}", batch.material_id)
         } else {
-            format!("material_{bi}")
+            format!("{stem}_{bi}")
         };
         let _ = writeln!(s, "usemtl {mat_name}");
         let start = batch.start_index as usize;
