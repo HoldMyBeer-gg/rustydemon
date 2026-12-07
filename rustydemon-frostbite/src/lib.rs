@@ -39,6 +39,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod ebx;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 pub mod mesh;

@@ -437,3 +437,144 @@ pub fn mesh_resource(inline: bool, wide: bool) -> MeshFixture {
     }
     MeshFixture { res: b, meta, data }
 }
+
+// ── An asset description (EBX) ───────────────────────────────────────────────
+
+/// The file id of [`ebx_material`].
+pub const EBX_FILE: [u8; 16] = [0xE1; 16];
+/// The file and instance its one import points at.
+pub const EBX_IMPORT_FILE: [u8; 16] = [0x71; 16];
+pub const EBX_IMPORT_INSTANCE: [u8; 16] = [0x72; 16];
+/// The id of the first instance, the only one other files can point at.
+pub const EBX_INSTANCE: [u8; 16] = [0xA5; 16];
+/// The value of the material's `Id` field.
+pub const EBX_ID_FIELD: [u8; 16] = [0x1D; 16];
+
+fn ebx_hash(name: &str) -> u32 {
+    name.bytes()
+        .fold(5381u32, |h, c| h.wrapping_mul(33) ^ u32::from(c))
+}
+
+/// An asset description holding one `Material` and two `Tag`s:
+///
+/// ```text
+/// Material (from Named: Name = "body")
+///   Weight 0.5, Count 7, Mode Mode_On, Texture -> import 0,
+///   Tints [1.0, 0.25], Id, Flag true, Tag -> the first Tag, Label ""
+/// Tag  Value 11
+/// Tag  Value 22
+/// ```
+///
+/// `Tag` is aligned to four bytes, which the format treats specially: its
+/// field offsets count from eight bytes before the instance.
+pub fn ebx_material() -> Vec<u8> {
+    // (name, kind, type it refers to, offset)
+    type Field = (&'static str, u16, u16, u32);
+    // (name, first field, field count, alignment, size)
+    type Type = (&'static str, u32, u8, u8, u16);
+    const NAMED: u16 = 0;
+    const MODE: u16 = 2;
+    const FLOATS: u16 = 3;
+    let fields: [Field; 16] = [
+        ("Name", 0x07, 0, 0),  // Named
+        ("$", 0x00, NAMED, 0), // Material
+        ("Weight", 0x13, 0, 8),
+        ("Count", 0x10, 0, 12),
+        ("Mode", 0x08, MODE, 16),
+        ("Texture", 0x03, 0, 20),
+        ("Tints", 0x04, FLOATS, 24),
+        ("Id", 0x15, 0, 28),
+        ("Flag", 0x0A, 0, 44),
+        ("Tag", 0x03, 0, 48),
+        ("Label", 0x07, 0, 52),
+        ("Mode_Off", 0x00, 0, 0), // Mode: the offset is the value
+        ("Mode_On", 0x00, 0, 1),
+        ("member", 0x13, 0, 0), // array of floats
+        ("Value", 0x10, 0, 8),  // Tag
+        ("Unused", 0x10, 0, 0),
+    ];
+    let types: [Type; 5] = [
+        ("Named", 0, 1, 8, 8),
+        ("Material", 1, 10, 8, 56),
+        ("Mode", 11, 2, 4, 4),
+        ("Float-Array", 13, 1, 4, 4),
+        ("Tag", 14, 1, 4, 12),
+    ];
+    let mut names = Vec::new();
+    for name in fields.iter().map(|f| f.0).chain(types.iter().map(|t| t.0)) {
+        names.extend(name.as_bytes());
+        names.push(0);
+    }
+    names.resize(names.len().next_multiple_of(16), 0);
+
+    let strings = b"body\0\0\0\0\0\0\0\0\0\0\0\0"; // sixteen bytes, to keep what follows aligned
+    let mut payload = Vec::new();
+    payload.extend(EBX_INSTANCE);
+    payload.extend(0u32.to_le_bytes()); // Name: "body" at string 0
+    payload.extend(0u32.to_le_bytes());
+    payload.extend(0.5f32.to_le_bytes()); // Weight
+    payload.extend(7u32.to_le_bytes()); // Count
+    payload.extend(1i32.to_le_bytes()); // Mode
+    payload.extend(0x8000_0000u32.to_le_bytes()); // Texture: import 0
+    payload.extend(0u32.to_le_bytes()); // Tints: array 0
+    payload.extend(EBX_ID_FIELD);
+    payload.extend([1, 0, 0, 0]); // Flag
+    payload.extend(2u32.to_le_bytes()); // Tag: instance 1, counted from one
+    payload.extend(0xFFFF_FFFFu32.to_le_bytes()); // Label: no string
+    payload.extend(11u32.to_le_bytes()); // first Tag
+    payload.extend(22u32.to_le_bytes()); // second Tag
+    let mut arrays = Vec::new();
+    arrays.extend(1.0f32.to_le_bytes());
+    arrays.extend(0.25f32.to_le_bytes());
+
+    let mut body = Vec::new();
+    body.extend(EBX_IMPORT_FILE);
+    body.extend(EBX_IMPORT_INSTANCE);
+    body.extend(&names);
+    for (name, kind, refers, offset) in fields {
+        body.extend(ebx_hash(name).to_le_bytes());
+        body.extend((kind << 4).to_le_bytes());
+        body.extend(refers.to_le_bytes());
+        body.extend(offset.to_le_bytes());
+        body.extend(0u32.to_le_bytes());
+    }
+    for (name, first, count, align, size) in types {
+        body.extend(ebx_hash(name).to_le_bytes());
+        body.extend(first.to_le_bytes());
+        body.extend([count, align]);
+        body.extend(0u16.to_le_bytes());
+        body.extend(size.to_le_bytes());
+        body.extend(0u16.to_le_bytes());
+    }
+    for (type_index, count) in [(1u16, 1u16), (4, 2)] {
+        body.extend(type_index.to_le_bytes());
+        body.extend(count.to_le_bytes());
+    }
+    body.resize(body.len().next_multiple_of(16), 0);
+    body.extend(0u32.to_le_bytes()); // the one array: offset, count, type
+    body.extend(2u32.to_le_bytes());
+    body.extend(u32::from(FLOATS).to_le_bytes());
+    body.resize(body.len().next_multiple_of(16), 0);
+
+    let strings_at = 64 + body.len();
+    let mut b = vec![0xCE, 0xD1, 0xB2, 0x0F];
+    b.extend((strings_at as u32).to_le_bytes());
+    b.extend(((strings.len() + payload.len() + arrays.len()) as u32).to_le_bytes());
+    b.extend(1u32.to_le_bytes()); // imports
+    b.extend(2u16.to_le_bytes()); // instance runs
+    b.extend(1u16.to_le_bytes()); // runs whose instances carry an id
+    b.extend(2u16.to_le_bytes()); // distinct types among the instances
+    b.extend((types.len() as u16).to_le_bytes());
+    b.extend((fields.len() as u16).to_le_bytes());
+    b.extend((names.len() as u16).to_le_bytes());
+    b.extend((strings.len() as u32).to_le_bytes());
+    b.extend(1u32.to_le_bytes()); // arrays
+    b.extend((payload.len() as u32).to_le_bytes());
+    b.extend(EBX_FILE);
+    b.resize(64, 0);
+    b.extend(body);
+    b.extend(strings);
+    b.extend(payload);
+    b.extend(arrays);
+    b
+}
