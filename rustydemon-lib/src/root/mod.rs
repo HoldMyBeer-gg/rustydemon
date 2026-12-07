@@ -3,6 +3,7 @@ pub mod d3;
 mod d3_tests;
 pub mod d4;
 pub mod d4_texture;
+pub mod frostbite;
 pub mod install;
 pub mod mndx;
 pub mod mpk;

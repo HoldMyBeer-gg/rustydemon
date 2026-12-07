@@ -236,6 +236,9 @@ impl CascConfig {
         if mpk_index.is_file() {
             return vec!["anbs".to_owned()];
         }
+        if Self::is_frostbite(base_path.as_ref()) {
+            return vec!["dai".to_owned()];
+        }
         let path = base_path.as_ref().join(".build.info");
         let Ok(file) = std::fs::File::open(&path) else {
             // Steam's static containers have no `.build.info` to ask.
@@ -349,6 +352,22 @@ impl CascConfig {
 
     /// Config for a Diablo Immortal install, whose content lives in Messiah
     /// MPK packages rather than CASC.  There is no build or CDN config to read.
+    /// Whether `base_path` is a Frostbite install: a catalogue beside a
+    /// layout table under `Data/`.
+    pub fn is_frostbite(base_path: impl AsRef<Path>) -> bool {
+        let data = base_path.as_ref().join("Data");
+        data.join("cas.cat").is_file() && data.join("layout.toc").is_file()
+    }
+
+    /// Stand-in config for a Frostbite install, which has no build files.
+    pub fn for_frostbite(base_path: impl AsRef<Path>) -> Self {
+        CascConfig {
+            game_type: GameType::DragonAgeInquisition,
+            product: "dai".to_owned(),
+            ..Self::for_mpk(base_path)
+        }
+    }
+
     pub fn for_mpk(base_path: impl AsRef<Path>) -> Self {
         CascConfig {
             base_path: base_path.as_ref().to_path_buf(),

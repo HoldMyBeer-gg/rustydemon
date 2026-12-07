@@ -152,6 +152,33 @@ fn an_absurd_or_empty_size_is_an_error_before_anything_is_allocated() {
 
 #[test]
 fn a_format_that_is_not_read_is_named_in_the_error() {
-    let e = decode(&compressed(4, 4, b"ATI2", &[0; 16])).unwrap_err();
-    assert!(e.contains("ATI2"), "{e}");
+    let e = decode(&compressed(4, 4, b"DX10", &[0; 16])).unwrap_err();
+    assert!(e.contains("DX10"), "{e}");
+}
+
+/// A one-channel block where every pixel is the first endpoint.
+fn flat(value: u8) -> [u8; 8] {
+    [value, value, 0, 0, 0, 0, 0, 0]
+}
+
+/// Normal maps keep two channels, each packed like DXT5 alpha.
+#[test]
+fn an_ati2_block_decodes_to_red_and_green() {
+    let mut block = flat(200).to_vec();
+    block.extend(flat(40));
+    let img = decode(&compressed(4, 4, b"ATI2", &block)).unwrap();
+    assert_eq!(img.format, "ATI2");
+    assert_eq!(img.rgba.len(), 64);
+    for px in img.rgba.as_chunks::<4>().0 {
+        assert_eq!((px[0], px[1], px[3]), (200, 40, 255));
+    }
+}
+
+#[test]
+fn an_ati1_block_decodes_to_one_channel() {
+    let img = decode(&compressed(4, 4, b"ATI1", &flat(90))).unwrap();
+    assert_eq!(img.format, "ATI1");
+    for px in img.rgba.as_chunks::<4>().0 {
+        assert_eq!((px[0], px[3]), (90, 255));
+    }
 }

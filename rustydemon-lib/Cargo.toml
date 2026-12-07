@@ -18,6 +18,7 @@ hex-literal = "0.4"
 bitflags    = "2"
 globset     = "0.4"
 rustydemon-mpk = { version = "0.9.0", path = "../rustydemon-mpk" }
+rustydemon-frostbite = { version = "0.9.0", path = "../rustydemon-frostbite" }
 rustydemon-messiah = { version = "0.9.0", path = "../rustydemon-messiah" }
 # Plain HTTP only: the Blizzard CDN serves http://level3.blizzard.com
 # etc., and we don't want to drag ring/rustls (C build, known broken on
@@ -33,3 +34,6 @@ default = []
 # aren't shipped locally.  Off by default so pure-local consumers don't
 # pull a TLS stack into their dependency graph.
 cdn = ["dep:ureq"]
+
+[dev-dependencies]
+rustydemon-frostbite = { version = "0.9.0", path = "../rustydemon-frostbite", features = ["fixture"] }

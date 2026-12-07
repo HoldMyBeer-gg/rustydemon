@@ -1,0 +1,19 @@
+[package]
+name         = "rustydemon-frostbite"
+description  = "Rust library for reading Frostbite 3 game data (Dragon Age: Inquisition)"
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+license-file.workspace = true
+repository.workspace = true
+readme               = "README.md"
+keywords             = ["frostbite", "archive", "dragon-age", "cas"]
+categories           = ["parser-implementations", "game-development"]
+
+[dependencies]
+thiserror = "2"
+flate2    = "1"
+
+[features]
+# Builds `fixture`, a made-up install for tests.
+fixture = []

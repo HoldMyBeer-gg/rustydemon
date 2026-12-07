@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use rustydemon_frostbite::FrostbiteError;
 use rustydemon_messiah::repository::Repository;
 use rustydemon_mpk::{MpkArchive, MpkError};
 
@@ -94,6 +95,9 @@ pub struct CascHandler {
     /// Messiah MPK packages: present only for Diablo Immortal.  Keys from
     /// [`root::mpk::key_for`] index into it.
     mpk: Option<Arc<MpkArchive>>,
+    /// A Frostbite install: present only for Dragon Age: Inquisition.  Keys
+    /// from [`root::frostbite::key_for`] index into it.
+    frostbite: Option<Arc<root::frostbite::FrostbiteStore>>,
     /// Diablo Immortal's resource registry: names, types and dependencies
     /// of everything in the MPK packages.
     mpk_repository: Option<Arc<Repository>>,
@@ -145,6 +149,9 @@ impl CascHandler {
         let mpk_dir = base_path.join("Package").join("MPK");
         if mpk_dir.join("Resources.mpkinfo").is_file() {
             return Self::finish_mpk(base_path, &mpk_dir);
+        }
+        if CascConfig::is_frostbite(base_path) {
+            return Self::finish_frostbite(base_path);
         }
 
         // Steam-style static-container installs ship only a `.build.config`
@@ -368,6 +375,7 @@ impl CascHandler {
             local_index: Some(local_index),
             static_container: None,
             mpk: None,
+            frostbite: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: cdn_fetcher,
@@ -418,6 +426,7 @@ impl CascHandler {
             local_index: None,
             static_container: Some(container),
             mpk: None,
+            frostbite: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -454,6 +463,7 @@ impl CascHandler {
             local_index: None,
             static_container: None,
             mpk: Some(Arc::new(archive)),
+            frostbite: None,
             mpk_repository: repository,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -465,6 +475,36 @@ impl CascHandler {
             validate_hashes: false,
             texture_base_index: None,
         })
+    }
+
+    /// Build a handler over a Frostbite install.
+    fn finish_frostbite(base_path: &std::path::Path) -> Result<Self, CascError> {
+        let archive = rustydemon_frostbite::Archive::open(base_path).map_err(frostbite_error)?;
+        let (store, root) = root::frostbite::FrostbiteStore::new(archive);
+        Ok(CascHandler {
+            config: CascConfig::for_frostbite(base_path),
+            encoding: None,
+            local_index: None,
+            static_container: None,
+            mpk: None,
+            frostbite: Some(Arc::new(store)),
+            mpk_repository: None,
+            #[cfg(feature = "cdn")]
+            cdn: None,
+            root: Box::new(root),
+            locale: LocaleFlags::ALL,
+            root_folder: None,
+            filenames: HashMap::new(),
+            data_files: Mutex::new(HashMap::new()),
+            validate_hashes: false,
+            texture_base_index: None,
+        })
+    }
+
+    /// The Frostbite install behind this handler, for reading what has no
+    /// path: chunks, and resources by name and type.
+    pub fn frostbite(&self) -> Option<&rustydemon_frostbite::Archive> {
+        self.frostbite.as_deref().map(|s| s.archive())
     }
 
     /// Diablo Immortal's resource registry, when the install has one.
@@ -675,6 +715,25 @@ impl CascHandler {
 
     /// Decode and return the raw bytes of a file by its virtual path.
     pub fn open_file_by_name(&self, path: &str) -> Result<Vec<u8>, CascError> {
+        // A Frostbite chunk has no listing; it answers to a path made
+        // from its id.
+        if let (Some(archive), Some(id)) = (self.frostbite(), root::frostbite::chunk_id(path)) {
+            return archive.read_chunk(&id).map_err(|e| match e {
+                FrostbiteError::NotFound(_) => CascError::FileNotFound(path.to_owned()),
+                other => frostbite_error(other),
+            });
+        }
+        // Nor has a resource's meta; it answers to the resource's path
+        // with a suffix.
+        if let (Some(archive), Some(res_path)) = (
+            self.frostbite(),
+            path.strip_suffix(root::frostbite::META_SUFFIX),
+        ) {
+            return rustydemon_frostbite::split_res_path(res_path)
+                .and_then(|(name, res_type)| archive.res(name, res_type))
+                .map(|entry| entry.meta.clone())
+                .ok_or_else(|| CascError::FileNotFound(path.to_owned()));
+        }
         let hash = jenkins96(path);
         self.open_file_by_hash(hash).map_err(|e| match e {
             CascError::FileNotFound(_) => CascError::FileNotFound(path.to_owned()),
@@ -720,6 +779,9 @@ impl CascHandler {
     pub fn open_by_ekey(&self, ekey: &Md5Hash) -> Result<Vec<u8>, CascError> {
         if let Some(archive) = &self.mpk {
             return read_mpk(archive, ekey);
+        }
+        if let Some(store) = &self.frostbite {
+            return read_frostbite(store, ekey);
         }
         if let Some(container) = &self.static_container {
             // `open_by_ekey` autodetects BLTE vs raw zlib (D4's VFS roots
@@ -883,6 +945,25 @@ impl CascHandler {
                 validate_hashes: self.validate_hashes,
                 static_container: None,
                 mpk: Some(Arc::clone(archive)),
+                frostbite: None,
+                #[cfg(feature = "cdn")]
+                cdn: None,
+                #[cfg(feature = "cdn")]
+                cdn_archive: None,
+            });
+        }
+
+        if let Some(store) = &self.frostbite {
+            return Ok(PreparedLoad {
+                storage_dir: None,
+                archive_index: 0,
+                offset: 0,
+                size: 0,
+                ekey,
+                validate_hashes: self.validate_hashes,
+                static_container: None,
+                mpk: None,
+                frostbite: Some(Arc::clone(store)),
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -903,6 +984,7 @@ impl CascHandler {
                 validate_hashes: self.validate_hashes,
                 static_container: Some(Arc::clone(container)),
                 mpk: None,
+                frostbite: None,
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -952,6 +1034,7 @@ impl CascHandler {
             validate_hashes: self.validate_hashes,
             static_container: None,
             mpk: None,
+            frostbite: None,
             #[cfg(feature = "cdn")]
             cdn: self.cdn.clone(),
             #[cfg(feature = "cdn")]
@@ -986,6 +1069,8 @@ pub struct PreparedLoad {
     static_container: Option<Arc<StaticContainer>>,
     /// MPK packages, when the source install is Diablo Immortal.
     mpk: Option<Arc<MpkArchive>>,
+    /// A Frostbite install, when the source is Dragon Age: Inquisition.
+    frostbite: Option<Arc<root::frostbite::FrostbiteStore>>,
     #[cfg(feature = "cdn")]
     cdn: Option<std::sync::Arc<crate::cdn::CdnFetcher>>,
     /// Where the block sits inside a CDN archive, when the local index
@@ -1012,6 +1097,9 @@ impl PreparedLoad {
     pub fn execute_ref(&self) -> Result<Vec<u8>, CascError> {
         if let Some(archive) = &self.mpk {
             return read_mpk(archive, &self.ekey);
+        }
+        if let Some(store) = &self.frostbite {
+            return read_frostbite(store, &self.ekey);
         }
         // Static-container backend short-circuits: the container knows how
         // to resolve the EKey to a chunk file and decode the blob
@@ -1192,6 +1280,7 @@ mod missing_key_tests {
             validate_hashes: false,
             static_container: None,
             mpk: None,
+            frostbite: None,
             cdn: Some(unreachable_cdn(scratch_dir("preparedload-cache"))),
             cdn_archive: None,
         };
@@ -1231,6 +1320,7 @@ mod missing_key_tests {
             validate_hashes: false,
             static_container: None,
             mpk: None,
+            frostbite: None,
             cdn: Some(unreachable_cdn(scratch_dir("nolocal-cache"))),
             cdn_archive: None,
         };
@@ -1275,6 +1365,7 @@ mod missing_key_tests {
             validate_hashes: false,
             static_container: None,
             mpk: None,
+            frostbite: None,
             cdn: Some(Arc::new(cdn)),
             cdn_archive: Some(crate::types::CdnArchiveLocation {
                 archive: "c405cf87ca4ac10b3d7ae2d378ec1fd6".into(),
@@ -1304,6 +1395,29 @@ fn read_mpk(archive: &MpkArchive, key: &Md5Hash) -> Result<Vec<u8>, CascError> {
     let index =
         root::mpk::entry_index(key).ok_or_else(|| CascError::IndexNotFound(key.to_hex()))?;
     archive.read(index).map_err(mpk_error)
+}
+
+/// Read the Frostbite file named by a key from [`root::frostbite::key_for`].
+fn read_frostbite(
+    store: &root::frostbite::FrostbiteStore,
+    key: &Md5Hash,
+) -> Result<Vec<u8>, CascError> {
+    store
+        .read(key)
+        .ok_or_else(|| CascError::IndexNotFound(key.to_hex()))?
+        .map_err(frostbite_error)
+}
+
+fn frostbite_error(e: FrostbiteError) -> CascError {
+    match e {
+        FrostbiteError::Io(io) => CascError::Io(io),
+        // Still an I/O failure, with the file's path kept in the message.
+        FrostbiteError::DataFile { path, source } => CascError::Io(std::io::Error::new(
+            source.kind(),
+            format!("could not open {}: {source}", path.display()),
+        )),
+        other => CascError::InvalidData(other.to_string()),
+    }
 }
 
 fn mpk_error(e: MpkError) -> CascError {
@@ -1544,5 +1658,124 @@ mod mpk_tests {
         let bytes = std::thread::spawn(move || load.execute()).join().unwrap();
         assert_eq!(bytes.unwrap(), b".MESSIAH obj");
         fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod frostbite_tests {
+    use rustydemon_frostbite::fixture::{install, GUID_CHUNK};
+
+    use super::*;
+
+    #[test]
+    fn opens_a_frostbite_install_by_path() {
+        let inst = install("lib-open");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        assert_eq!(handler.root_type_name(), "Frostbite");
+        assert_eq!(handler.root_count(), 2);
+        assert_eq!(
+            handler.config.game_type,
+            crate::GameType::DragonAgeInquisition
+        );
+        assert_eq!(
+            handler.open_file_by_name("da3/props/staff.ebx").unwrap(),
+            b"ebx bytes of the staff"
+        );
+        assert_eq!(
+            handler
+                .open_file_by_name("da3/props/staff_mesh.MeshSet")
+                .unwrap(),
+            b"mesh set"
+        );
+    }
+
+    #[test]
+    fn a_frostbite_install_is_detected_as_inquisition() {
+        let inst = install("lib-detect");
+        assert_eq!(
+            CascConfig::detect_products(&inst.root),
+            vec!["dai".to_owned()]
+        );
+    }
+
+    #[test]
+    fn frostbite_paths_build_the_tree_without_a_listfile() {
+        let inst = install("lib-tree");
+        let mut handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        assert!(handler.has_builtin_paths());
+        handler.load_builtin_paths();
+        assert_eq!(handler.filename_count(), 2);
+        assert!(handler.root_folder.is_some());
+    }
+
+    #[test]
+    fn frostbite_files_load_on_a_background_thread() {
+        let inst = install("lib-bg");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        let ckey = handler
+            .resolve_hash(jenkins96("da3/props/staff_mesh.MeshSet"))
+            .unwrap();
+        let load = handler.prepare_load(&ckey).unwrap();
+        let bytes = std::thread::spawn(move || load.execute()).join().unwrap();
+        assert_eq!(bytes.unwrap(), b"mesh set");
+    }
+
+    /// A mesh or texture keeps its bulk data in a chunk, which has no path.
+    #[test]
+    fn the_archive_is_at_hand_for_reading_chunks() {
+        let inst = install("lib-chunk");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        let archive = handler.frostbite().unwrap();
+        assert_eq!(archive.read_chunk(&GUID_CHUNK).unwrap(), [0u8; 6]);
+    }
+
+    /// Previews ask for sibling files by name, so a chunk answers to a
+    /// path made from its id though no folder lists it.
+    #[test]
+    fn a_chunk_opens_by_its_reserved_path() {
+        let inst = install("lib-chunk-path");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        let path = root::frostbite::chunk_path(&GUID_CHUNK);
+        assert_eq!(path, "chunks/07070707070707070707070707070707.chunk");
+        assert_eq!(handler.open_file_by_name(&path).unwrap(), [0u8; 6]);
+        let missing = root::frostbite::chunk_path(&[0xEE; 16]);
+        assert!(matches!(
+            handler.open_file_by_name(&missing),
+            Err(CascError::FileNotFound(_))
+        ));
+    }
+
+    /// A resource's bundle listing carries sixteen bytes about it, which
+    /// a mesh needs to find data kept inline.
+    #[test]
+    fn a_resources_meta_opens_by_a_reserved_suffix() {
+        let inst = install("lib-meta");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        assert_eq!(
+            handler
+                .open_file_by_name("da3/props/staff_mesh.MeshSet.resmeta")
+                .unwrap(),
+            vec![9; 16]
+        );
+        assert!(matches!(
+            handler.open_file_by_name("da3/props/nothing.MeshSet.resmeta"),
+            Err(CascError::FileNotFound(_))
+        ));
+        assert!(handler
+            .open_file_by_name("da3/props/staff.ebx.resmeta")
+            .is_err());
+    }
+
+    #[test]
+    fn a_missing_frostbite_archive_is_named_in_the_error() {
+        let inst = install("lib-missing");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        fs::remove_file(inst.root.join("Data").join("cas_01.cas")).unwrap();
+        let message = handler
+            .open_file_by_name("da3/props/staff.ebx")
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("cas_01.cas"), "{message}");
+        assert!(message.starts_with("I/O error"), "{message}");
     }
 }

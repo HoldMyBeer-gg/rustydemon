@@ -33,6 +33,12 @@ pub mod db2;
 pub mod dds;
 #[cfg(test)]
 mod dds_tests;
+pub mod frostbite_mesh;
+#[cfg(test)]
+mod frostbite_mesh_tests;
+pub mod frostbite_tex;
+#[cfg(test)]
+mod frostbite_tex_tests;
 pub mod gear;
 pub mod geosets;
 pub mod gltf;
@@ -343,6 +349,9 @@ pub fn registry() -> Vec<Box<dyn PreviewPlugin>> {
         // Diablo Immortal mesh objects: magic plus a vertex layout name.
         Box::new(messiah::MessiahMeshPreview),
         Box::new(messiah::MessiahTexturePreview),
+        // Dragon Age: Inquisition, by the extension its listing gives.
+        Box::new(frostbite_tex::FrostbiteTexturePreview),
+        Box::new(frostbite_mesh::FrostbiteMeshPreview),
         Box::new(adt::AdtPreview),
         Box::new(pow::PowPreview),
         Box::new(vid::VidPreview),

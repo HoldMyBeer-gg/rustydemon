@@ -418,6 +418,9 @@ fn probe_one(archive: &Path, product_override: Option<&str>) -> Result<ProbeInfo
         GameType::DiabloIV | GameType::DiabloIVBeta => Some("base/Default_GPU_Settings.txt"),
         GameType::StarCraft => Some("SD/rez/EstT01ED.txt"),
         GameType::Anbs => Some("Engine/Config/Graphics2.bin"),
+        GameType::DragonAgeInquisition => {
+            Some("da3/animation/humanoid/elf/adultmale/em_skeleton.ebx")
+        }
         // WoW and others don't have builtin paths without a listfile;
         // opening successfully + having entries is enough signal.
         _ => None,
@@ -466,6 +469,7 @@ fn game_display_name(game_type: GameType, fallback_product: &str) -> String {
         GameType::Hearthstone => "HS".into(),
         GameType::Overwatch => "OW2".into(),
         GameType::Anbs => "Diablo Immortal".into(),
+        GameType::DragonAgeInquisition => "Dragon Age: Inquisition".into(),
         _ => fallback_product.to_uppercase(),
     }
 }

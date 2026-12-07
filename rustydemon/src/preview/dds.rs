@@ -6,13 +6,14 @@
 //!  28  mip count
 //!  80  pixel format flags: 0x4 a four letter code names the format,
 //!      0x40 plain pixels, 0x1 the plain pixels have alpha
-//!  84  the four letter code: DXT1, DXT3, DXT5
+//!  84  the four letter code: DXT1, DXT3, DXT5, or ATI1 and ATI2 for
+//!      one and two channel textures such as normal maps
 //!  88  bits per plain pixel
 //!  92  red, green, blue and alpha masks of a plain pixel
 //! 128  the largest mip, then the smaller ones
 //! ```
 //!
-//! Only the largest mip is read.  DXT1, DXT3 and DXT5 are stored as 4 x 4
+//! Only the largest mip is read.  The lettered formats are stored as 4 x 4
 //! blocks, so a size that is not a multiple of four is padded in the file
 //! and cropped here.  Plain pixels are 24 or 32 bits and their channels
 //! are found through the masks.
@@ -51,6 +52,24 @@ fn u32_at(data: &[u8], at: usize) -> u32 {
 /// One 4 x 4 block to sixteen pixels, each a u32 of blue, green, red,
 /// alpha from the low byte up.
 type BlockDecoder = fn(&[u8], &mut [u32]);
+
+/// The decoder leaves alpha empty for formats that have none; fill it, or
+/// the picture is drawn see-through.
+fn opaque(block: &mut [u32]) {
+    for pixel in block {
+        *pixel |= 0xFF00_0000;
+    }
+}
+
+fn one_channel(bytes: &[u8], block: &mut [u32]) {
+    texture2ddecoder::decode_bc4_block(bytes, block);
+    opaque(block);
+}
+
+fn two_channel(bytes: &[u8], block: &mut [u32]) {
+    texture2ddecoder::decode_bc5_block(bytes, block);
+    opaque(block);
+}
 
 /// Decode block-compressed pixels, padded in the file to whole blocks.
 fn blocks(
@@ -143,6 +162,8 @@ pub fn decode(data: &[u8]) -> Result<Image, String> {
             b"DXT1" => (8, texture2ddecoder::decode_bc1_block, "DXT1"),
             b"DXT2" | b"DXT3" => (16, texture2ddecoder::decode_bc2_block, "DXT3"),
             b"DXT4" | b"DXT5" => (16, texture2ddecoder::decode_bc3_block, "DXT5"),
+            b"ATI1" | b"BC4U" => (8, one_channel, "ATI1"),
+            b"ATI2" | b"BC5U" => (16, two_channel, "ATI2"),
             _ => {
                 return Err(format!(
                     "format {} is not read yet",

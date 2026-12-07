@@ -1,0 +1,700 @@
+//! Reader for Frostbite 3 game data, as shipped by Dragon Age: Inquisition.
+//!
+//! ## Layout
+//!
+//! ```text
+//! <install>/Data/
+//!   cas.cat             catalogue: where every payload lives
+//!   cas_01.cas ...      payloads, back to back
+//!   Win32/**/*.toc      table of contents of one superbundle
+//!   Win32/**/*.sb       the superbundle: bundles listing what they hold
+//! ```
+//!
+//! A `.toc` and each bundle in a `.sb` is one tagged value (see [`parse_db`]).
+//! A bundle lists three kinds of thing, each by the SHA-1 of its payload:
+//!
+//! * `ebx`: an asset's description, found by name
+//! * `res`: a resource such as a mesh or texture, found by name and type
+//! * `chunks`: bulk data such as vertex buffers, found by a 16-byte id
+//!
+//! The catalogue turns a SHA-1 into an archive number, offset and size:
+//!
+//! ```text
+//! cas.cat
+//!   [16] "NyanNyanNyanNyan"
+//!   entry * n:
+//!     [20] SHA-1
+//!     u32  offset
+//!     u32  size
+//!     u32  archive number (cas_NN.cas)
+//! ```
+//!
+//! A payload is a run of blocks (see [`unpack_blocks`]).
+
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+#[cfg(any(test, feature = "fixture"))]
+pub mod fixture;
+pub mod mesh;
+#[cfg(test)]
+mod tests;
+pub mod texture;
+
+/// Errors from reading a Frostbite install.
+#[derive(Debug, thiserror::Error)]
+pub enum FrostbiteError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("data is truncated or malformed: {0}")]
+    Malformed(String),
+    #[error("no Data/cas.cat under {0}")]
+    NotAnInstall(PathBuf),
+    #[error("nothing named {0}")]
+    NotFound(String),
+    #[error("zlib block did not decompress: {0}")]
+    Decompress(String),
+    /// A file the install should hold could not be opened, as with a partial
+    /// copy of the game or a network mount that dropped.
+    #[error("could not open {}: {source}", path.display())]
+    DataFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+type Result<T> = std::result::Result<T, FrostbiteError>;
+
+pub(crate) fn malformed<T>(what: impl Into<String>) -> Result<T> {
+    Err(FrostbiteError::Malformed(what.into()))
+}
+
+// ── Tagged values ────────────────────────────────────────────────────────────
+
+/// One value from a table of contents or a bundle.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    List(Vec<Value>),
+    /// Fields in file order.
+    Object(Vec<(String, Value)>),
+    Bool(bool),
+    String(String),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Guid([u8; 16]),
+    Sha1([u8; 20]),
+    Blob(Vec<u8>),
+}
+
+impl Value {
+    /// The field of an object with this name.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        match self {
+            Value::Object(fields) => fields.iter().find(|(n, _)| n == name).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&[Value]> {
+        match self {
+            Value::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    /// Either width of integer.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Int(x) => Some(i64::from(*x)),
+            Value::Long(x) => Some(*x),
+            _ => None,
+        }
+    }
+
+    pub fn as_guid(&self) -> Option<[u8; 16]> {
+        match self {
+            Value::Guid(g) => Some(*g),
+            _ => None,
+        }
+    }
+
+    pub fn as_sha1(&self) -> Option<[u8; 20]> {
+        match self {
+            Value::Sha1(s) => Some(*s),
+            _ => None,
+        }
+    }
+
+    pub fn as_blob(&self) -> Option<&[u8]> {
+        match self {
+            Value::Blob(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn list(&self, name: &str) -> &[Value] {
+        self.get(name).and_then(Value::as_list).unwrap_or(&[])
+    }
+}
+
+struct Cursor<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.data.len());
+        match end {
+            Some(end) => {
+                let out = &self.data[self.at..end];
+                self.at = end;
+                Ok(out)
+            }
+            None => malformed(format!("{n} bytes wanted at {}", self.at)),
+        }
+    }
+
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        Ok(self.take(N)?.try_into().expect("length checked"))
+    }
+
+    fn leb(&mut self) -> Result<usize> {
+        let (mut out, mut shift) = (0usize, 0u32);
+        loop {
+            let b = self.byte()?;
+            if shift >= usize::BITS {
+                return malformed("length runs on too long");
+            }
+            out |= usize::from(b & 0x7F) << shift;
+            if b < 0x80 {
+                return Ok(out);
+            }
+            shift += 7;
+        }
+    }
+
+    fn cstr(&mut self) -> Result<String> {
+        let rest = &self.data[self.at..];
+        let Some(len) = rest.iter().position(|&b| b == 0) else {
+            return malformed(format!("name at {} never ends", self.at));
+        };
+        self.at += len + 1;
+        Ok(latin1(&rest[..len]))
+    }
+
+    /// The end of a sized value that starts here.
+    fn sized_end(&mut self) -> Result<usize> {
+        let size = self.leb()?;
+        match self.at.checked_add(size).filter(|&e| e <= self.data.len()) {
+            Some(end) => Ok(end),
+            None => malformed(format!(
+                "value of {size} bytes at {} runs past the end",
+                self.at
+            )),
+        }
+    }
+
+    fn value(&mut self, kind: u8, depth: usize) -> Result<Value> {
+        if depth > 64 {
+            return malformed("values nested too deeply");
+        }
+        Ok(match kind {
+            // A list or object ends with a zero byte inside its size.
+            0x01 => {
+                let end = self.sized_end()?;
+                let mut items = Vec::new();
+                while self.at + 1 < end {
+                    let tag = self.byte()?;
+                    items.push(self.value(tag & 0x1F, depth + 1)?);
+                }
+                self.at = end;
+                Value::List(items)
+            }
+            0x02 => {
+                let end = self.sized_end()?;
+                let mut fields = Vec::new();
+                while self.at + 1 < end {
+                    let tag = self.byte()?;
+                    let name = self.cstr()?;
+                    fields.push((name, self.value(tag & 0x1F, depth + 1)?));
+                }
+                self.at = end;
+                Value::Object(fields)
+            }
+            0x06 => Value::Bool(self.byte()? == 1),
+            0x07 => {
+                let size = self.leb()?;
+                let bytes = self.take(size)?;
+                Value::String(latin1(bytes.strip_suffix(&[0]).unwrap_or(bytes)))
+            }
+            0x08 => Value::Int(i32::from_le_bytes(self.array()?)),
+            0x09 => Value::Long(i64::from_le_bytes(self.array()?)),
+            0x0B => Value::Float(f32::from_le_bytes(self.array()?)),
+            0x0C => Value::Double(f64::from_le_bytes(self.array()?)),
+            0x0F => Value::Guid(self.array()?),
+            0x10 => Value::Sha1(self.array()?),
+            0x05 | 0x13 => {
+                let size = self.leb()?;
+                Value::Blob(self.take(size)?.to_vec())
+            }
+            other => {
+                return malformed(format!(
+                    "unknown value type 0x{other:02x} at {}",
+                    self.at - 1
+                ))
+            }
+        })
+    }
+}
+
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+/// Parse one tagged value.
+///
+/// ```text
+/// value:
+///   u8   tag; the low five bits are the type
+///   ...  body by type:
+///     0x01 list     LEB128 size, then values, then a zero byte
+///     0x02 object   LEB128 size, then (tag, name\0, body) fields, then zero
+///     0x06 bool     u8
+///     0x07 string   LEB128 size, text ending in a zero byte
+///     0x08 int      i32
+///     0x09 long     i64
+///     0x0B float    f32
+///     0x0C double   f64
+///     0x0F guid     [16]
+///     0x10 sha1     [20]
+///     0x13 blob     LEB128 size, bytes (0x05 is read the same way)
+/// ```
+pub fn parse_db(data: &[u8]) -> Result<Value> {
+    let mut c = Cursor { data, at: 0 };
+    let tag = c.byte()?;
+    c.value(tag & 0x1F, 0)
+}
+
+// ── Table of contents wrapper ────────────────────────────────────────────────
+
+const TOC_KEY_AT: usize = 296;
+const TOC_BODY_AT: usize = 556;
+
+/// The tagged value inside a `.toc` file.
+///
+/// A signed file starts `00 D1 CE`, carries a key at byte 296 and its body at
+/// byte 556.  Each body byte is XORed with `key[i % 257] ^ 0x7B`, unless the
+/// key is all zeros, when the body is in the clear.  Dragon Age: Inquisition
+/// ships every table with a zero key.
+pub fn toc_body(raw: &[u8]) -> Result<Cow<'_, [u8]>> {
+    if !raw.starts_with(&[0x00, 0xD1, 0xCE]) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    if raw.len() < TOC_BODY_AT {
+        return malformed("signed table of contents is shorter than its header");
+    }
+    let key = &raw[TOC_KEY_AT..TOC_BODY_AT];
+    let body = &raw[TOC_BODY_AT..];
+    if key.iter().all(|&k| k == 0) {
+        return Ok(Cow::Borrowed(body));
+    }
+    Ok(Cow::Owned(
+        body.iter()
+            .enumerate()
+            .map(|(i, &b)| b ^ key[i % 257] ^ 0x7B)
+            .collect(),
+    ))
+}
+
+// ── Catalogue ────────────────────────────────────────────────────────────────
+
+const CAT_MAGIC: &[u8; 16] = b"NyanNyanNyanNyan";
+
+/// Where one payload lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatEntry {
+    pub offset: u32,
+    pub size: u32,
+    /// Archive number: `n` is `cas_NN.cas`.
+    pub archive: u32,
+}
+
+/// Parse `cas.cat` into a map from payload SHA-1 to location.
+pub fn parse_cat(data: &[u8]) -> Result<HashMap<[u8; 20], CatEntry>> {
+    let Some(entries) = data.strip_prefix(CAT_MAGIC) else {
+        return malformed("catalogue does not start with its magic");
+    };
+    let u32_at = |e: &[u8], at: usize| u32::from_le_bytes(e[at..at + 4].try_into().unwrap());
+    Ok(entries
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|e| {
+            let sha: [u8; 20] = e[..20].try_into().unwrap();
+            let entry = CatEntry {
+                offset: u32_at(e, 20),
+                size: u32_at(e, 24),
+                archive: u32_at(e, 28),
+            };
+            (sha, entry)
+        })
+        .collect())
+}
+
+// ── Payload blocks ───────────────────────────────────────────────────────────
+
+/// Undo the block packing of a payload.
+///
+/// ```text
+/// block:
+///   u32 BE  size once unpacked
+///   u16 BE  kind: 0x0270 zlib, 0x0070 or 0x0071 stored, 0x0000 zeros
+///   u16 BE  size as stored (absent meaning for zeros)
+///   ...     the stored bytes
+/// ```
+pub fn unpack_blocks(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut c = Cursor { data: raw, at: 0 };
+    while c.at < raw.len() {
+        let at = c.at;
+        let full = u32::from_be_bytes(c.array()?) as usize;
+        let kind = u16::from_be_bytes(c.array()?);
+        let packed = usize::from(u16::from_be_bytes(c.array()?));
+        match kind {
+            0x0270 => {
+                let before = out.len();
+                flate2::read::ZlibDecoder::new(c.take(packed)?)
+                    .read_to_end(&mut out)
+                    .map_err(|e| FrostbiteError::Decompress(e.to_string()))?;
+                if out.len() - before != full {
+                    return malformed(format!("zlib block at {at} is not the size it says"));
+                }
+            }
+            0x0070 | 0x0071 => out.extend_from_slice(c.take(packed)?),
+            0x0000 => out.resize(out.len() + full, 0),
+            other => return malformed(format!("unknown block kind 0x{other:04x} at {at}")),
+        }
+    }
+    Ok(out)
+}
+
+// ── A whole install ──────────────────────────────────────────────────────────
+
+/// A resource as a bundle lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResEntry {
+    pub sha1: [u8; 20],
+    /// Size once unpacked.
+    pub original_size: u64,
+    /// Sixteen bytes whose meaning depends on the resource type.
+    pub meta: Vec<u8>,
+    pub rid: i64,
+}
+
+/// An opened install: every name it holds, and the means to read each.
+pub struct Archive {
+    data_dir: PathBuf,
+    cat: HashMap<[u8; 20], CatEntry>,
+    ebx: HashMap<String, [u8; 20]>,
+    res: HashMap<(String, u32), ResEntry>,
+    chunks: HashMap<[u8; 16], [u8; 20]>,
+}
+
+impl std::fmt::Debug for Archive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Archive")
+            .field("data_dir", &self.data_dir)
+            .field("ebx", &self.ebx.len())
+            .field("res", &self.res.len())
+            .field("chunks", &self.chunks.len())
+            .finish()
+    }
+}
+
+fn open_file(path: &Path) -> Result<fs::File> {
+    fs::File::open(path).map_err(|source| FrostbiteError::DataFile {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|source| FrostbiteError::DataFile {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn toc_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            toc_files(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "toc") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+impl Archive {
+    /// Open the game folder (the one holding `Data`).
+    ///
+    /// Reads the catalogue and every superbundle's listing.  The first
+    /// listing of a name wins, as superbundles repeat what they share.
+    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref();
+        let data_dir = root.join("Data");
+        let cat_path = data_dir.join("cas.cat");
+        if !cat_path.is_file() {
+            return Err(FrostbiteError::NotAnInstall(root.to_owned()));
+        }
+        let mut archive = Archive {
+            cat: parse_cat(&read_file(&cat_path)?)?,
+            data_dir,
+            ebx: HashMap::new(),
+            res: HashMap::new(),
+            chunks: HashMap::new(),
+        };
+        let mut tocs = Vec::new();
+        let win = archive.data_dir.join("Win32");
+        if win.is_dir() {
+            toc_files(&win, &mut tocs)?;
+        }
+        tocs.sort();
+        for toc in tocs {
+            archive.add_superbundle(&toc)?;
+        }
+        Ok(archive)
+    }
+
+    fn add_superbundle(&mut self, toc_path: &Path) -> Result<()> {
+        let raw = read_file(toc_path)?;
+        let toc = parse_db(&toc_body(&raw)?)?;
+        self.add_chunks(toc.list("chunks"));
+        let bundles = toc.list("bundles");
+        let in_cas = toc.get("cas").and_then(Value::as_bool).unwrap_or(false);
+        if !in_cas || bundles.is_empty() {
+            return Ok(());
+        }
+        let mut sb = open_file(&toc_path.with_extension("sb"))?;
+        let mut buf = Vec::new();
+        for b in bundles {
+            let field = |name: &str| {
+                b.get(name)
+                    .and_then(Value::as_i64)
+                    .and_then(|x| u64::try_from(x).ok())
+            };
+            let (Some(offset), Some(size)) = (field("offset"), field("size")) else {
+                return malformed(format!("bundle without a place in {}", toc_path.display()));
+            };
+            buf.resize(size as usize, 0);
+            sb.seek(SeekFrom::Start(offset))?;
+            sb.read_exact(&mut buf)?;
+            let bundle = parse_db(&buf)?;
+            for e in bundle.list("ebx") {
+                if let (Some(name), Some(sha)) = (name_of(e), sha_of(e)) {
+                    self.ebx.entry(name).or_insert(sha);
+                }
+            }
+            for e in bundle.list("res") {
+                let (Some(name), Some(sha1)) = (name_of(e), sha_of(e)) else {
+                    continue;
+                };
+                let int = |n: &str| e.get(n).and_then(Value::as_i64).unwrap_or(0);
+                self.res
+                    .entry((name, int("resType") as u32))
+                    .or_insert_with(|| ResEntry {
+                        sha1,
+                        original_size: int("originalSize") as u64,
+                        meta: e
+                            .get("resMeta")
+                            .and_then(Value::as_blob)
+                            .unwrap_or(&[])
+                            .to_vec(),
+                        rid: int("resRid"),
+                    });
+            }
+            self.add_chunks(bundle.list("chunks"));
+        }
+        Ok(())
+    }
+
+    /// Chunks listed without a hash live inside their superbundle, not in
+    /// the archives, and are left out.
+    fn add_chunks(&mut self, list: &[Value]) {
+        for c in list {
+            if let (Some(id), Some(sha)) = (c.get("id").and_then(Value::as_guid), sha_of(c)) {
+                self.chunks.entry(id).or_insert(sha);
+            }
+        }
+    }
+
+    pub fn ebx_count(&self) -> usize {
+        self.ebx.len()
+    }
+
+    pub fn res_count(&self) -> usize {
+        self.res.len()
+    }
+
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Every asset name, lower case, in no set order.
+    pub fn ebx_names(&self) -> impl Iterator<Item = &str> {
+        self.ebx.keys().map(String::as_str)
+    }
+
+    /// Every resource as (name, type), in no set order.
+    pub fn res_names(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.res.keys().map(|(n, t)| (n.as_str(), *t))
+    }
+
+    /// The listing of a resource, without reading it.
+    pub fn res(&self, name: &str, res_type: u32) -> Option<&ResEntry> {
+        self.res.get(&(name.to_ascii_lowercase(), res_type))
+    }
+
+    /// An asset's description, unpacked.  Names match whatever their case.
+    pub fn read_ebx(&self, name: &str) -> Result<Vec<u8>> {
+        match self.ebx.get(&name.to_ascii_lowercase()) {
+            Some(sha) => self.read_payload(sha),
+            None => Err(FrostbiteError::NotFound(name.to_owned())),
+        }
+    }
+
+    /// A resource's bytes, unpacked.
+    pub fn read_res(&self, name: &str, res_type: u32) -> Result<Vec<u8>> {
+        match self.res(name, res_type) {
+            Some(entry) => self.read_payload(&entry.sha1),
+            None => Err(FrostbiteError::NotFound(format!(
+                "{name} (type 0x{res_type:08x})"
+            ))),
+        }
+    }
+
+    /// A chunk's bytes, unpacked.
+    pub fn read_chunk(&self, id: &[u8; 16]) -> Result<Vec<u8>> {
+        match self.chunks.get(id) {
+            Some(sha) => self.read_payload(sha),
+            None => Err(FrostbiteError::NotFound(format!("chunk {}", hex(id)))),
+        }
+    }
+
+    /// Every asset and resource as one flat list, sorted by path.
+    ///
+    /// An asset is `<name>.ebx`; a resource is `<name>.<type>`, with the type
+    /// spelled by [`res_extension`].  Chunks are left out: they have no
+    /// names, and are reached through the resource that owns them.
+    pub fn files(&self) -> Vec<FileEntry> {
+        let ebx = self.ebx.iter().map(|(name, sha1)| FileEntry {
+            path: format!("{name}.ebx"),
+            sha1: *sha1,
+        });
+        let res = self.res.iter().map(|((name, t), e)| FileEntry {
+            path: format!("{name}.{}", res_extension(*t)),
+            sha1: e.sha1,
+        });
+        let mut files: Vec<_> = ebx.chain(res).collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    }
+
+    /// A payload's bytes by its SHA-1, unpacked.
+    pub fn read_payload(&self, sha: &[u8; 20]) -> Result<Vec<u8>> {
+        let Some(at) = self.cat.get(sha) else {
+            return Err(FrostbiteError::NotFound(format!(
+                "payload {} in the catalogue",
+                hex(sha)
+            )));
+        };
+        let path = self.data_dir.join(format!("cas_{:02}.cas", at.archive));
+        let mut f = open_file(&path)?;
+        let mut raw = vec![0; at.size as usize];
+        f.seek(SeekFrom::Start(u64::from(at.offset)))?;
+        f.read_exact(&mut raw)?;
+        unpack_blocks(&raw)
+    }
+}
+
+/// One line of [`Archive::files`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    pub path: String,
+    pub sha1: [u8; 20],
+}
+
+/// Resource types with a known meaning.
+const RES_TYPES: &[(u32, &str)] = &[
+    (0x5C49_54A6, "Texture"),
+    (0x49B1_56D4, "MeshSet"),
+    (0x51A3_C853, "AssetBank"),
+    (0x59C7_9990, "FaceFx"),
+    (0xE36F_0D59, "ClothAsset"),
+    (0xEB22_8507, "HeadMorph"),
+    (0x24A0_19CC, "MaterialMorph"),
+    (0x7674_2DC8, "DelayLoadBundle"),
+    (0x36F3_F2C0, "ShaderDatabase"),
+];
+
+/// The file extension a resource of this type is listed under: its name
+/// when known, else `res_` and the number in hex.
+pub fn res_extension(res_type: u32) -> String {
+    match RES_TYPES.iter().find(|(t, _)| *t == res_type) {
+        Some((_, name)) => (*name).to_owned(),
+        None => format!("res_{res_type:08x}"),
+    }
+}
+
+/// Undo [`res_extension`]: the resource name and type a listed path stands
+/// for, or `None` when the path is not a resource.
+pub fn split_res_path(path: &str) -> Option<(&str, u32)> {
+    let (name, ext) = path.rsplit_once('.')?;
+    if let Some((t, _)) = RES_TYPES.iter().find(|(_, n)| *n == ext) {
+        return Some((name, *t));
+    }
+    let hex = ext.strip_prefix("res_")?;
+    Some((name, u32::from_str_radix(hex, 16).ok()?))
+}
+
+fn name_of(e: &Value) -> Option<String> {
+    e.get("name")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+}
+
+fn sha_of(e: &Value) -> Option<[u8; 20]> {
+    e.get("sha1").and_then(Value::as_sha1)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
