@@ -3,6 +3,7 @@
 use rustydemon_frostbite::fixture::{
     mesh_resource, texture_resource, MeshFixture, MESH_CHUNK, SQUARE_INDICES, TEXTURE_CHUNK,
 };
+use rustydemon_frostbite::MaterialWear;
 use rustydemon_lib::root::frostbite::{chunk_path, META_SUFFIX};
 
 use super::frostbite_mesh::*;
@@ -19,14 +20,25 @@ fn build(f: &MeshFixture, siblings: bool) -> super::PreviewOutput {
 }
 
 /// The fixture's one named section uses material 3.  Dress that material
-/// in `props/square_d`, a 4 x 4 red texture the siblings can supply.
-fn dressed() -> Look {
-    let mut materials = vec![Vec::new(); 4];
-    materials[3] = vec![
-        ("Normal".to_owned(), "props/square_n".to_owned()),
-        ("Diffuse".to_owned(), "props/square_d".to_owned()),
-    ];
+/// in these textures and colours.  The siblings can supply two 4 x 4
+/// textures, both pure red: `props/square_d` and `props/square_t`.
+fn wearing(textures: &[(&str, &str)], vectors: &[(&str, [f32; 4])]) -> Look {
+    let mut materials = vec![MaterialWear::default(); 4];
+    materials[3] = MaterialWear {
+        textures: textures
+            .iter()
+            .map(|(slot, name)| ((*slot).to_owned(), (*name).to_owned()))
+            .collect(),
+        vectors: vectors.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect(),
+    };
     Look::Found(materials)
+}
+
+fn dressed() -> Look {
+    wearing(
+        &[("Normal", "props/square_n"), ("Diffuse", "props/square_d")],
+        &[],
+    )
 }
 
 fn build_with(f: &MeshFixture, siblings: bool, look: impl Fn() -> Look) -> super::PreviewOutput {
@@ -40,7 +52,7 @@ fn build_with(f: &MeshFixture, siblings: bool, look: impl Fn() -> Look) -> super
             Some(f.data.clone())
         } else if path == meta {
             Some(f.meta.clone())
-        } else if path == "props/square_d.Texture" {
+        } else if path == "props/square_d.Texture" || path == "props/square_t.Texture" {
             Some(texture_resource(0x00, 4, 4, 1, &[8]))
         } else if path == texture_chunk {
             Some(RED.to_vec())
@@ -104,15 +116,24 @@ fn the_named_sections_reach_the_viewport() {
     assert_eq!(labels, ["Export As OBJ"]);
 }
 
-/// The game's up is Y and the viewport's is Z; a turn, not a mirror.
+/// The game's up is Y and the viewport's is Z, and a figure faces the
+/// game's +Z where the viewport looks along +Y: two turns, not a mirror.
 #[test]
-fn the_model_stands_up_in_the_viewport() {
+fn the_model_stands_up_and_faces_the_viewer() {
     let out = build(&mesh_resource(false, false), true);
     let mesh = out.mesh3d.unwrap();
-    // The square's far corner is one across and one up.
-    assert_eq!(mesh.positions[2], [1.0, 0.0, 1.0]);
-    assert_eq!(mesh.bbox_min, [0.0, 0.0, 0.0]);
-    assert_eq!(mesh.bbox_max, [1.0, 0.0, 1.0]);
+    // The square's far corner is one across and one up; turned about, the
+    // across is to the other side.
+    assert_eq!(mesh.positions[2], [-1.0, 0.0, 1.0]);
+    assert_eq!(mesh.bbox_min, [-1.0, 0.0, 0.0]);
+    assert_eq!(mesh.bbox_max, [0.0, 0.0, 1.0]);
+}
+
+/// Something in front of the figure in the game is towards the viewer.
+#[test]
+fn the_games_front_is_towards_the_viewer() {
+    assert_eq!(stand_up([0.0, 0.0, 1.0]), [0.0, 1.0, 0.0]);
+    assert_eq!(stand_up([0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -177,11 +198,7 @@ fn a_mesh_looked_at_before_the_index_is_ready_says_so() {
 
 #[test]
 fn a_texture_that_will_not_read_is_named_and_the_section_drawn_plain() {
-    let look = || {
-        let mut materials = vec![Vec::new(); 4];
-        materials[3] = vec![("Diffuse".to_owned(), "props/gone_d".to_owned())];
-        Look::Found(materials)
-    };
+    let look = || wearing(&[("Diffuse", "props/gone_d")], &[]);
     let out = build_with(&mesh_resource(false, false), true, look);
     let mesh = out.mesh3d.expect("a mesh to draw");
     assert_eq!(mesh.batches[0].material_id, u32::MAX);
@@ -197,4 +214,95 @@ fn a_failed_lookup_is_said_in_the_panel() {
     });
     assert!(out.mesh3d.is_some());
     assert!(out.text.unwrap().contains("the database is cut short"));
+}
+
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+
+fn painted(look: impl Fn() -> Look) -> (Vec<u8>, super::Blend) {
+    let out = build_with(&mesh_resource(false, false), true, look);
+    let mesh = out.mesh3d.expect("a mesh to draw");
+    let pixel = mesh.materials[0].rgba.as_ref().expect("pixels")[..4].to_vec();
+    (pixel, mesh.batches[0].blend)
+}
+
+/// The mask texture is pure red, so the whole outfit takes the first
+/// tint colour: red cloth tinted black is black.
+#[test]
+fn an_outfit_is_tinted_through_its_mask() {
+    let look = || {
+        wearing(
+            &[("Diffuse", "props/square_d"), ("Tint", "props/square_t")],
+            &[
+                ("TintColor1", BLACK),
+                ("TintColor2", WHITE),
+                ("TintColor3", WHITE),
+            ],
+        )
+    };
+    assert_eq!(painted(look), (vec![0, 0, 0, 255], super::Blend::Opaque));
+}
+
+#[test]
+fn an_outfit_without_tint_colours_keeps_its_paint() {
+    let look = || {
+        wearing(
+            &[("Diffuse", "props/square_d"), ("Tint", "props/square_t")],
+            &[],
+        )
+    };
+    assert_eq!(painted(look).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn hair_is_coloured_by_its_parameter_and_cut_out_by_its_alpha() {
+    let look = || {
+        wearing(
+            &[("HairCardDiffuse", "props/square_d")],
+            &[("hairColor", WHITE)],
+        )
+    };
+    assert_eq!(
+        painted(look),
+        (vec![255, 255, 255, 255], super::Blend::AlphaKey)
+    );
+}
+
+#[test]
+fn lashes_are_one_colour_blended_by_their_shape() {
+    let look = || {
+        wearing(
+            &[("EyeLashDiffuse", "props/square_d")],
+            &[("LashColor", BLACK)],
+        )
+    };
+    let (pixel, blend) = painted(look);
+    assert_eq!(&pixel[..3], &[0, 0, 0]);
+    assert_eq!(blend, super::Blend::Alpha);
+}
+
+#[test]
+fn the_panel_says_how_each_section_was_coloured() {
+    let look = || {
+        wearing(
+            &[("Diffuse", "props/square_d"), ("Tint", "props/square_t")],
+            &[("TintColor1", BLACK)],
+        )
+    };
+    let text = build_with(&mesh_resource(false, false), true, look)
+        .text
+        .unwrap();
+    assert!(text.contains("props/square_d, tinted"), "{text}");
+}
+
+/// An eye's material names no textures, only colours; every head uses
+/// the same eye textures, which this made-up game does not hold.
+#[test]
+fn an_eye_reaches_for_the_shared_eye_textures() {
+    let look = || wearing(&[], &[("TintMid", WHITE)]);
+    let out = build_with(&mesh_resource(false, false), true, look);
+    let text = out.text.unwrap();
+    assert!(text.contains("baseheads/textures/eye/uh_eye_d"), "{text}");
+    assert!(text.contains("could not be read"), "{text}");
+    assert_eq!(out.mesh3d.unwrap().batches[0].material_id, u32::MAX);
 }

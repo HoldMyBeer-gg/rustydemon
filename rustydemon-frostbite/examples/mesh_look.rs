@@ -25,10 +25,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match look {
             None => println!("    no database dresses it"),
             Some(materials) => {
-                for (i, slots) in materials.iter().enumerate() {
+                for (i, wear) in materials.iter().enumerate() {
                     println!("    material {i}");
-                    for (slot, texture) in slots {
+                    for (slot, texture) in &wear.textures {
                         println!("        {slot:<20} {texture}");
+                    }
+                    for (name, v) in &wear.vectors {
+                        println!("        {name:<20} {v:?}");
                     }
                 }
             }

@@ -8,19 +8,23 @@
 //!
 //! A mesh does not name its textures; the game's mesh variation databases
 //! do (see [`rustydemon_frostbite::variation`]).  Each section is painted
-//! with the colour texture its material wears there.
+//! with the colour texture its material wears there, coloured the way
+//! its kind of material is: outfits through their tint mask, hair and
+//! lashes by their colour parameter (see [`rustydemon_frostbite::shade`]).
 
 use std::sync::Arc;
 
 use rustydemon_frostbite::{
+    material,
     mesh::{Lod, MeshSet},
+    shade::{self, Pixels},
     texture::TextureHeader,
-    MeshLook,
+    MaterialWear, MeshLook,
 };
 use rustydemon_lib::root::frostbite::{chunk_path, META_SUFFIX};
 
 use super::{
-    dds, ExportAction, Mesh3dCpu, MeshBatch, MeshMaterial, PreviewOutput, PreviewPlugin,
+    dds, Blend, ExportAction, Mesh3dCpu, MeshBatch, MeshMaterial, PreviewOutput, PreviewPlugin,
     SiblingFetcher,
 };
 
@@ -49,39 +53,143 @@ pub fn look_up(handler: Option<&rustydemon_lib::CascHandler>, mesh: &str) -> Loo
     }
 }
 
-/// The slot that gives a material its colour: `Diffuse`, or one ending
-/// `_Diffuse`, or failing those any diffuse slot that is not a tiling
-/// cloth pattern.
-fn colour_texture(slots: &[(String, String)]) -> Option<&str> {
+/// The eye textures every head shares; a head's materials name none.
+const EYE_DIFFUSE: &str = "da3/actors/baseheads/textures/eye/uh_eye_d";
+const EYE_MASK: &str = "da3/actors/baseheads/textures/eye/uh_eye_t";
+
+/// How one material's colour is made.
+#[derive(Debug, PartialEq)]
+enum Recipe<'a> {
+    /// The texture as painted.
+    Plain(&'a str),
+    /// An outfit: pale paint coloured through a mask.
+    Tinted {
+        diffuse: &'a str,
+        mask: &'a str,
+        colours: [[f32; 3]; 3],
+    },
+    Hair {
+        diffuse: &'a str,
+        colour: [f32; 3],
+    },
+    Lash {
+        diffuse: &'a str,
+        colour: [f32; 3],
+    },
+    Eye {
+        colour: [f32; 3],
+    },
+}
+
+impl Recipe<'_> {
+    fn blend(&self) -> Blend {
+        match self {
+            Recipe::Hair { .. } => Blend::AlphaKey,
+            Recipe::Lash { .. } => Blend::Alpha,
+            _ => Blend::Opaque,
+        }
+    }
+
+    /// The texture it starts from, and a word on what is done to it.
+    fn said(&self) -> (&str, &'static str) {
+        match self {
+            Recipe::Plain(d) => (d, ""),
+            Recipe::Tinted { diffuse, .. } => (diffuse, ", tinted"),
+            Recipe::Hair { diffuse, .. } => (diffuse, ", hair colour"),
+            Recipe::Lash { diffuse, .. } => (diffuse, ", lash colour"),
+            Recipe::Eye { .. } => (EYE_DIFFUSE, ", eye colour"),
+        }
+    }
+}
+
+/// Pick how to colour a material from the slots and parameters it has.
+fn recipe(wear: &MaterialWear) -> Option<Recipe<'_>> {
+    let slot = |name: &str| {
+        wear.textures
+            .iter()
+            .find(|(slot, _)| slot == name)
+            .map(|(_, texture)| texture.as_str())
+    };
+    let colour = |name: &str| material::find(&wear.vectors, name).map(|v| [v[0], v[1], v[2]]);
+    if let (Some(diffuse), Some(colour)) = (slot("HairCardDiffuse"), colour("hairColor")) {
+        return Some(Recipe::Hair { diffuse, colour });
+    }
+    if let (Some(diffuse), Some(colour)) = (slot("EyeLashDiffuse"), colour("LashColor")) {
+        return Some(Recipe::Lash { diffuse, colour });
+    }
+    // The colour slot is `Diffuse`, or one ending `_Diffuse`, or failing
+    // those any diffuse slot that is not a tiling cloth pattern.
     let pick = |wanted: &dyn Fn(&str) -> bool| {
-        slots
+        wear.textures
             .iter()
             .find(|(slot, _)| wanted(slot))
             .map(|(_, texture)| texture.as_str())
     };
-    pick(&|slot| slot == "Diffuse" || slot.ends_with("_Diffuse"))
-        .or_else(|| pick(&|slot| slot.contains("Diffuse") && !slot.starts_with("Pattern")))
+    let diffuse = pick(&|slot| slot == "Diffuse" || slot.ends_with("_Diffuse"))
+        .or_else(|| pick(&|slot| slot.contains("Diffuse") && !slot.starts_with("Pattern")));
+    let Some(diffuse) = diffuse else {
+        // An eye names no textures, only its colours.
+        return colour("TintMid").map(|colour| Recipe::Eye { colour });
+    };
+    match (slot("Tint"), colour("TintColor1")) {
+        (Some(mask), Some(first)) => Some(Recipe::Tinted {
+            diffuse,
+            mask,
+            colours: [
+                first,
+                colour("TintColor2").unwrap_or([1.0; 3]),
+                colour("TintColor3").unwrap_or([1.0; 3]),
+            ],
+        }),
+        _ => Some(Recipe::Plain(diffuse)),
+    }
 }
 
 /// Read a texture asset's largest mip as pixels.
-fn texture(name: &str, siblings: &SiblingFetcher<'_>) -> Result<MeshMaterial, String> {
-    let res = (siblings.by_name)(&format!("{name}.Texture")).ok_or("its resource is missing")?;
-    let header = TextureHeader::parse(&res).map_err(|e| e.to_string())?;
-    let chunk = (siblings.by_name)(&chunk_path(&header.chunk)).ok_or("its pixels are missing")?;
-    let img = dds::decode(&header.to_dds(&chunk).map_err(|e| e.to_string())?)?;
-    Ok(MeshMaterial {
-        rgba: Some(img.rgba),
+fn pixels(name: &str, siblings: &SiblingFetcher<'_>) -> Result<Pixels, String> {
+    let missing = |what: &str| format!("{name} could not be read: {what}");
+    let res = (siblings.by_name)(&format!("{name}.Texture"))
+        .ok_or_else(|| missing("its resource is missing"))?;
+    let header = TextureHeader::parse(&res).map_err(|e| missing(&e.to_string()))?;
+    let chunk = (siblings.by_name)(&chunk_path(&header.chunk))
+        .ok_or_else(|| missing("its pixels are missing"))?;
+    let file = header.to_dds(&chunk).map_err(|e| missing(&e.to_string()))?;
+    let img = dds::decode(&file).map_err(|e| missing(&e))?;
+    Ok(Pixels {
         width: img.width,
         height: img.height,
+        rgba: img.rgba,
+    })
+}
+
+/// Make a material's colour texture by its recipe.
+fn cook(recipe: &Recipe<'_>, siblings: &SiblingFetcher<'_>) -> Result<MeshMaterial, String> {
+    let mut out = pixels(recipe.said().0, siblings)?;
+    match recipe {
+        Recipe::Plain(_) => {}
+        Recipe::Tinted { mask, colours, .. } => {
+            shade::tint(&mut out, &pixels(mask, siblings)?, *colours);
+        }
+        Recipe::Hair { colour, .. } => shade::hair(&mut out, *colour),
+        Recipe::Lash { colour, .. } => shade::lash(&mut out, *colour),
+        Recipe::Eye { colour } => shade::eye(&mut out, &pixels(EYE_MASK, siblings)?, *colour),
+    }
+    Ok(MeshMaterial {
+        rgba: Some(out.rgba),
+        width: out.width,
+        height: out.height,
     })
 }
 
 pub struct FrostbiteMeshPreview;
 
-/// The game's up is Y, the viewport's is Z: a quarter turn about X.
-fn stand_up(p: [f32; 3]) -> [f32; 3] {
-    // `0.0 - z` keeps a zero from turning into a negative zero.
-    [p[0], 0.0 - p[2], p[1]]
+/// Turn a point from the game's axes to the viewport's.  The game's up is
+/// Y and the viewport's is Z; a figure faces the game's +Z, and is turned
+/// to face the viewport's +Y, where the camera starts.  Two quarter and
+/// half turns, so nothing is mirrored.
+pub(super) fn stand_up(p: [f32; 3]) -> [f32; 3] {
+    // `0.0 - x` keeps a zero from turning into a negative zero.
+    [0.0 - p[0], p[2], p[1]]
 }
 
 /// Vertices then indices of a level of detail, from wherever it keeps them.
@@ -97,8 +205,8 @@ fn lod_data(lod: &Lod, res: &[u8], siblings: &SiblingFetcher<'_>) -> Result<Vec<
     }
 }
 
-/// Give each batch the colour texture its section's material wears.
-/// Returns what to say about it in the panel.
+/// Give each batch the colour its section's material wears.  Returns what
+/// to say about it in the panel.
 fn paint(
     mesh: &mut Mesh3dCpu,
     lod: &Lod,
@@ -106,33 +214,36 @@ fn paint(
     siblings: &SiblingFetcher<'_>,
 ) -> String {
     let mut text = String::from("\nTextures:\n");
-    let mut loaded: Vec<&str> = Vec::new();
+    let mut cooked: Vec<Recipe<'_>> = Vec::new();
     let named = lod.sections.iter().filter(|s| !s.name.is_empty());
     for (batch, section) in mesh.batches.iter_mut().zip(named) {
         let wears = usize::try_from(section.material_id)
             .ok()
             .and_then(|i| look.get(i))
-            .and_then(|slots| colour_texture(slots));
-        let Some(name) = wears else {
+            .and_then(recipe);
+        let Some(recipe) = wears else {
             text.push_str(&format!("  {:<24} none\n", section.name));
             continue;
         };
-        if let Some(i) = loaded.iter().position(|have| *have == name) {
+        let (texture, how) = recipe.said();
+        let line = format!("  {:<24} {texture}{how}\n", section.name);
+        batch.blend = recipe.blend();
+        if let Some(i) = cooked.iter().position(|have| *have == recipe) {
             batch.material_id = i as u32;
-            text.push_str(&format!("  {:<24} {name}\n", section.name));
+            text.push_str(&line);
             continue;
         }
-        match texture(name, siblings) {
+        match cook(&recipe, siblings) {
             Ok(material) => {
-                batch.material_id = loaded.len() as u32;
-                loaded.push(name);
+                batch.material_id = cooked.len() as u32;
+                cooked.push(recipe);
                 mesh.materials.push(material);
-                text.push_str(&format!("  {:<24} {name}\n", section.name));
+                text.push_str(&line);
             }
-            Err(e) => text.push_str(&format!(
-                "  {:<24} {name} could not be read: {e}\n",
-                section.name
-            )),
+            Err(e) => {
+                batch.blend = Blend::Opaque;
+                text.push_str(&format!("  {:<24} {e}\n", section.name));
+            }
         }
     }
     text

@@ -43,7 +43,9 @@ use std::{
 pub mod ebx;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
+pub mod material;
 pub mod mesh;
+pub mod shade;
 #[cfg(test)]
 mod tests;
 pub mod texture;
@@ -716,9 +718,17 @@ impl Archive {
     }
 }
 
-/// What a mesh wears: for each of its materials, shader slot names with
-/// the texture asset each holds.
-pub type MeshLook = Vec<Vec<(String, String)>>;
+/// What one material of a mesh wears.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MaterialWear {
+    /// Shader slot names with the texture asset each holds.
+    pub textures: Vec<(String, String)>,
+    /// The material's colours and other four-number parameters.
+    pub vectors: Vec<material::Vector>,
+}
+
+/// What a mesh wears, material by material in the mesh's own order.
+pub type MeshLook = Vec<MaterialWear>;
 
 impl Archive {
     /// Build the indexes [`Archive::mesh_look`] needs, if they are not
@@ -769,9 +779,8 @@ impl Archive {
         let Some(sha) = self.ebx.get(&mesh_name.to_ascii_lowercase()) else {
             return Err(FrostbiteError::NotFound(mesh_name.to_owned()));
         };
-        let Some(mesh_file) = ebx::file_guid(&self.read_payload_start(sha)?) else {
-            return malformed(format!("{mesh_name} is not an asset description"));
-        };
+        let mesh = ebx::Ebx::parse(&self.read_payload(sha)?)?;
+        let mesh_file = mesh.guid;
         let index = self.variation_index();
         let dbs = index
             .by_import
@@ -783,13 +792,21 @@ impl Archive {
             let Some(materials) = variation::dressed(&looks) else {
                 continue;
             };
-            let named = |m: &variation::MaterialLook| {
-                m.textures
-                    .iter()
-                    .filter_map(|(slot, id)| Some((slot.clone(), self.ebx_name(id)?.to_owned())))
-                    .collect()
-            };
-            return Ok(Some(materials.iter().map(named).collect()));
+            let mut vectors = material::vectors(&mesh).into_iter();
+            let wear = materials
+                .iter()
+                .map(|m| MaterialWear {
+                    textures: m
+                        .textures
+                        .iter()
+                        .filter_map(|(slot, id)| {
+                            Some((slot.clone(), self.ebx_name(id)?.to_owned()))
+                        })
+                        .collect(),
+                    vectors: vectors.next().unwrap_or_default(),
+                })
+                .collect();
+            return Ok(Some(wear));
         }
         Ok(None)
     }
