@@ -37,6 +37,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub mod ebx;
@@ -46,6 +47,7 @@ pub mod mesh;
 #[cfg(test)]
 mod tests;
 pub mod texture;
+pub mod variation;
 
 /// Errors from reading a Frostbite install.
 #[derive(Debug, thiserror::Error)]
@@ -425,6 +427,18 @@ pub struct Archive {
     ebx: HashMap<String, [u8; 20]>,
     res: HashMap<(String, u32), ResEntry>,
     chunks: HashMap<[u8; 16], [u8; 20]>,
+    /// Asset names by file id, filled on first use.
+    ebx_by_guid: OnceLock<HashMap<[u8; 16], String>>,
+    /// Which variation databases point at each file, filled on first use.
+    variation_dbs: OnceLock<VariationIndex>,
+}
+
+/// Variation database names, and for each file id the databases (by their
+/// place in `names`) that import it.
+#[derive(Default)]
+struct VariationIndex {
+    names: Vec<String>,
+    by_import: HashMap<[u8; 16], Vec<u32>>,
 }
 
 impl std::fmt::Debug for Archive {
@@ -482,6 +496,8 @@ impl Archive {
             ebx: HashMap::new(),
             res: HashMap::new(),
             chunks: HashMap::new(),
+            ebx_by_guid: OnceLock::new(),
+            variation_dbs: OnceLock::new(),
         };
         let mut tocs = Vec::new();
         let win = archive.data_dir.join("Win32");
@@ -644,6 +660,151 @@ impl Archive {
         f.read_exact(&mut raw)?;
         unpack_blocks(&raw)
     }
+
+    /// The first block of a payload, unpacked: up to 64 KiB of its start,
+    /// for reading a header without the rest.
+    pub fn read_payload_start(&self, sha: &[u8; 20]) -> Result<Vec<u8>> {
+        let Some(at) = self.cat.get(sha) else {
+            return Err(FrostbiteError::NotFound(format!(
+                "payload {} in the catalogue",
+                hex(sha)
+            )));
+        };
+        let path = self.data_dir.join(format!("cas_{:02}.cas", at.archive));
+        first_block(&mut open_file(&path)?, at)
+    }
+
+    /// The name of the asset whose description has this file id.
+    ///
+    /// Assets point at each other by id.  The first call reads the start
+    /// of every asset to learn its id, which takes a few seconds on a
+    /// whole game; see [`Archive::index_ebx_guids`] to do that ahead.
+    pub fn ebx_name(&self, guid: &[u8; 16]) -> Option<&str> {
+        self.index_ebx_guids().get(guid).map(String::as_str)
+    }
+
+    /// Build the id-to-name index now, if it is not built yet.
+    pub fn index_ebx_guids(&self) -> &HashMap<[u8; 16], String> {
+        self.ebx_by_guid.get_or_init(|| {
+            // In file order, so each archive is walked once front to back.
+            let mut todo: Vec<(&CatEntry, &str)> = self
+                .ebx
+                .iter()
+                .filter_map(|(name, sha)| Some((self.cat.get(sha)?, name.as_str())))
+                .collect();
+            todo.sort_by_key(|(at, _)| (at.archive, at.offset));
+            let mut out = HashMap::with_capacity(todo.len());
+            let mut open: Option<(u32, fs::File)> = None;
+            for (at, name) in todo {
+                if open.as_ref().is_none_or(|(n, _)| *n != at.archive) {
+                    let path = self.data_dir.join(format!("cas_{:02}.cas", at.archive));
+                    match fs::File::open(path) {
+                        Ok(f) => open = Some((at.archive, f)),
+                        Err(_) => continue,
+                    }
+                }
+                let Some((_, file)) = open.as_mut() else {
+                    continue;
+                };
+                // An asset that will not read is left out, not fatal.
+                if let Some(guid) = first_block(file, at).ok().and_then(|b| ebx::file_guid(&b)) {
+                    out.entry(guid).or_insert_with(|| name.to_owned());
+                }
+            }
+            out
+        })
+    }
+}
+
+/// What a mesh wears: for each of its materials, shader slot names with
+/// the texture asset each holds.
+pub type MeshLook = Vec<Vec<(String, String)>>;
+
+impl Archive {
+    /// Build the indexes [`Archive::mesh_look`] needs, if they are not
+    /// built yet.  Takes a few seconds on a whole game, so call it from a
+    /// background thread after opening.
+    pub fn index_looks(&self) {
+        self.index_ebx_guids();
+        self.variation_index();
+    }
+
+    /// Whether [`Archive::index_looks`] has finished.
+    pub fn looks_indexed(&self) -> bool {
+        self.ebx_by_guid.get().is_some() && self.variation_dbs.get().is_some()
+    }
+
+    fn variation_index(&self) -> &VariationIndex {
+        self.variation_dbs.get_or_init(|| {
+            let mut index = VariationIndex::default();
+            let mut names: Vec<&String> = self
+                .ebx
+                .keys()
+                .filter(|name| name.contains("meshvariationdb"))
+                .collect();
+            names.sort();
+            for name in names {
+                // A database that will not read is left out, not fatal.
+                let Ok(files) = self.read_ebx(name).and_then(|raw| ebx::import_files(&raw)) else {
+                    continue;
+                };
+                let place = index.names.len() as u32;
+                index.names.push(name.clone());
+                for file in files {
+                    let dbs = index.by_import.entry(file).or_default();
+                    if dbs.last() != Some(&place) {
+                        dbs.push(place);
+                    }
+                }
+            }
+            index
+        })
+    }
+
+    /// The textures a mesh wears, from the first variation database that
+    /// dresses it.  `Ok(None)` when no database does.
+    ///
+    /// The first call builds the indexes; see [`Archive::index_looks`].
+    pub fn mesh_look(&self, mesh_name: &str) -> Result<Option<MeshLook>> {
+        let Some(sha) = self.ebx.get(&mesh_name.to_ascii_lowercase()) else {
+            return Err(FrostbiteError::NotFound(mesh_name.to_owned()));
+        };
+        let Some(mesh_file) = ebx::file_guid(&self.read_payload_start(sha)?) else {
+            return malformed(format!("{mesh_name} is not an asset description"));
+        };
+        let index = self.variation_index();
+        let dbs = index
+            .by_import
+            .get(&mesh_file)
+            .map_or(&[][..], Vec::as_slice);
+        for &place in dbs {
+            let db = ebx::Ebx::parse(&self.read_ebx(&index.names[place as usize])?)?;
+            let looks = variation::looks(&db, &mesh_file);
+            let Some(materials) = variation::dressed(&looks) else {
+                continue;
+            };
+            let named = |m: &variation::MaterialLook| {
+                m.textures
+                    .iter()
+                    .filter_map(|(slot, id)| Some((slot.clone(), self.ebx_name(id)?.to_owned())))
+                    .collect()
+            };
+            return Ok(Some(materials.iter().map(named).collect()));
+        }
+        Ok(None)
+    }
+}
+
+/// Read and unpack the first block of the payload at `at`.
+fn first_block(file: &mut fs::File, at: &CatEntry) -> Result<Vec<u8>> {
+    let mut head = [0u8; 8];
+    file.seek(SeekFrom::Start(u64::from(at.offset)))?;
+    file.read_exact(&mut head)?;
+    let stored = usize::from(u16::from_be_bytes([head[6], head[7]]));
+    let mut raw = head.to_vec();
+    raw.resize((8 + stored).min(at.size as usize), 0);
+    file.read_exact(&mut raw[8..])?;
+    unpack_blocks(&raw)
 }
 
 /// One line of [`Archive::files`].

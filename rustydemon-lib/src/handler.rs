@@ -481,13 +481,18 @@ impl CascHandler {
     fn finish_frostbite(base_path: &std::path::Path) -> Result<Self, CascError> {
         let archive = rustydemon_frostbite::Archive::open(base_path).map_err(frostbite_error)?;
         let (store, root) = root::frostbite::FrostbiteStore::new(archive);
+        let store = Arc::new(store);
+        // What a mesh wears is found through indexes that take seconds to
+        // build on a whole game; start them now, off this thread.
+        let warm = Arc::clone(&store);
+        std::thread::spawn(move || warm.archive().index_looks());
         Ok(CascHandler {
             config: CascConfig::for_frostbite(base_path),
             encoding: None,
             local_index: None,
             static_container: None,
             mpk: None,
-            frostbite: Some(Arc::new(store)),
+            frostbite: Some(store),
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -1679,7 +1684,7 @@ mod frostbite_tests {
         );
         assert_eq!(
             handler.open_file_by_name("da3/props/staff.ebx").unwrap(),
-            b"ebx bytes of the staff"
+            rustydemon_frostbite::fixture::ebx_material()
         );
         assert_eq!(
             handler
@@ -1764,6 +1769,21 @@ mod frostbite_tests {
         assert!(handler
             .open_file_by_name("da3/props/staff.ebx.resmeta")
             .is_err());
+    }
+
+    /// Finding what a mesh wears needs indexes that take seconds to build
+    /// on a whole game, so opening starts them and does not wait.
+    #[test]
+    fn the_look_indexes_are_built_in_the_background_after_opening() {
+        let inst = install("lib-looks");
+        let handler = CascHandler::open_local(&inst.root, "dai").unwrap();
+        let archive = handler.frostbite().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !archive.looks_indexed() {
+            assert!(std::time::Instant::now() < deadline, "never indexed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(archive.mesh_look("da3/props/staff").unwrap(), None);
     }
 
     #[test]

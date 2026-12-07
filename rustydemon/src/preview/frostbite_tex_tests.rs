@@ -23,6 +23,7 @@ fn build(name: &str, res: &[u8], chunk: Option<&[u8]>) -> super::PreviewOutput {
         monster_skins: &no_skins,
         character: &|| Ok(None),
         messiah_repo: &no_repo,
+        frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
     };
     FrostbiteTexturePreview.build(name, res, &egui::Context::default(), &siblings)
 }

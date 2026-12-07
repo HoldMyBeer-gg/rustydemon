@@ -169,7 +169,7 @@ pub fn install(tag: &str) -> Install {
     fs::create_dir_all(&win).unwrap();
 
     // Payloads, spread over two archives.
-    let ebx = zlib_block(b"ebx bytes of the staff");
+    let ebx = zlib_block(&ebx_material());
     let mut res = raw_block(b"mesh ");
     res.extend(zlib_block(b"set"));
     let chunk = zero_block(6);

@@ -320,6 +320,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &no_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         MessiahMeshPreview.build(
             "Package/ab/abcd",
@@ -416,6 +417,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &no_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         let out = MessiahTexturePreview.build("x.6", &data, &egui::Context::default(), &siblings);
         let (rgba, w, h) = out.texture_pixels.expect("pixels");
@@ -449,6 +451,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &with_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         let out = MessiahMeshPreview.build(
             "Char/crab/Mesh_crab.mesh",
@@ -499,6 +502,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &with_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         let dir = scratch("mesh");
         let raw = dir.join("Mesh_crab.mesh");
@@ -525,6 +529,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &no_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         let dir = scratch("tex");
         let made = convert_for_export(

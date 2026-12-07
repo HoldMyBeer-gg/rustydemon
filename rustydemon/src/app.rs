@@ -461,6 +461,12 @@ impl CascExplorerApp {
                             )
                         };
                         let messiah_repo = || handler_ref?.mpk_repository();
+                        let frostbite_look = |mesh: &str| {
+                            crate::preview::frostbite_mesh::look_up(
+                                handler_ref.map(|h| h.as_ref()),
+                                mesh,
+                            )
+                        };
                         let siblings = crate::preview::SiblingFetcher {
                             by_name: &by_name,
                             by_fdid: &by_fdid,
@@ -468,6 +474,7 @@ impl CascExplorerApp {
                             monster_skins: &monster_skins,
                             character: &character,
                             messiah_repo: &messiah_repo,
+                            frostbite_look: &frostbite_look,
                         };
                         sel.preview =
                             crate::preview::run(result.filename.as_deref(), &data, ctx, &siblings);
@@ -996,6 +1003,7 @@ fn run_export(
         monster_skins: &no_skins,
         character: &|| Ok(None),
         messiah_repo: &messiah_repo,
+        frostbite_look: &|mesh| crate::preview::frostbite_mesh::look_up(handler, mesh),
     };
 
     for item in items {

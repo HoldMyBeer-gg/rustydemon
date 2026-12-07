@@ -739,6 +739,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &no_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         M2Preview
             .build("crab.m2", model, &egui::Context::default(), &siblings)

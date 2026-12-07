@@ -117,14 +117,8 @@ fn an_install_opens_and_counts_what_it_holds() {
 fn ebx_is_found_by_name_whatever_the_case() {
     let inst = install("ebx");
     let a = Archive::open(&inst.root).unwrap();
-    assert_eq!(
-        a.read_ebx("da3/props/staff").unwrap(),
-        b"ebx bytes of the staff"
-    );
-    assert_eq!(
-        a.read_ebx("DA3/Props/STAFF").unwrap(),
-        b"ebx bytes of the staff"
-    );
+    assert_eq!(a.read_ebx("da3/props/staff").unwrap(), ebx_material());
+    assert_eq!(a.read_ebx("DA3/Props/STAFF").unwrap(), ebx_material());
     assert_eq!(a.ebx_names().collect::<Vec<_>>(), ["da3/props/staff"]);
 }
 
@@ -192,10 +186,7 @@ fn files_list_assets_and_resources_under_browsable_paths() {
         paths,
         ["da3/props/staff.ebx", "da3/props/staff_mesh.MeshSet"]
     );
-    assert_eq!(
-        a.read_payload(&files[0].sha1).unwrap(),
-        b"ebx bytes of the staff"
-    );
+    assert_eq!(a.read_payload(&files[0].sha1).unwrap(), ebx_material());
     assert_eq!(a.read_payload(&files[1].sha1).unwrap(), b"mesh set");
 }
 
@@ -219,4 +210,29 @@ fn a_browsable_path_leads_back_to_its_resource() {
     );
     assert_eq!(split_res_path("da3/props/staff.ebx"), None);
     assert_eq!(split_res_path("no extension"), None);
+}
+
+// ── Finding assets by id ─────────────────────────────────────────────────────
+
+/// Assets point at each other by file id, so an id leads back to a name.
+#[test]
+fn an_asset_is_found_by_its_file_id() {
+    let inst = install("guids");
+    let a = Archive::open(&inst.root).unwrap();
+    assert_eq!(a.ebx_name(&EBX_FILE), Some("da3/props/staff"));
+    assert_eq!(a.ebx_name(&[0; 16]), None);
+}
+
+#[test]
+fn the_start_of_a_payload_reads_without_the_rest() {
+    let inst = install("start");
+    let a = Archive::open(&inst.root).unwrap();
+    let files = a.files();
+    // The mesh resource is a stored block then a zlib block; the start is
+    // the first block alone.
+    assert_eq!(a.read_payload_start(&files[1].sha1).unwrap(), b"mesh ");
+    assert_eq!(
+        a.read_payload_start(&files[0].sha1).unwrap(),
+        ebx_material()
+    );
 }

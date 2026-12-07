@@ -283,6 +283,8 @@ pub struct SiblingFetcher<'a> {
     /// Diablo Immortal's resource registry, for previews that follow a
     /// mesh to its materials and textures. `None` for other games.
     pub messiah_repo: &'a dyn Fn() -> Option<Arc<rustydemon_messiah::repository::Repository>>,
+    /// The textures a Frostbite mesh wears, by the mesh's asset name.
+    pub frostbite_look: &'a dyn Fn(&str) -> frostbite_mesh::Look,
 }
 
 /// Plug-in interface for format-specific preview panels.

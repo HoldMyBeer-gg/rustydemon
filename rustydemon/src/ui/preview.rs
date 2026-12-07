@@ -459,6 +459,7 @@ pub fn apply_preview_override(
         monster_skins: &monster_skins,
         character: &character,
         messiah_repo: &messiah_repo,
+        frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
     };
 
     let new_preview = match new_override {
@@ -532,6 +533,7 @@ fn reload_current_pcx(app: &mut CascExplorerApp, ctx: &egui::Context) {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &no_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         sel.preview = crate::preview::run(sel.result.filename.as_deref(), &data, ctx, &siblings);
     }
