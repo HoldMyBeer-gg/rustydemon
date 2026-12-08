@@ -24,6 +24,8 @@ pub const OPEN: &str = "Open in window";
 pub const MOVED: &str = "Shown in the model window.";
 /// In the window, when the selection is not a model.
 pub const NOTHING: &str = "Type a race above, or select a model in the main window.";
+/// The same, for a game with no races to type.
+pub const NO_MODEL: &str = "Select a model in the main window.";
 /// The name of the character search box.
 pub const BODY_SEARCH: &str = "Character";
 /// The name of the set search box.
@@ -168,26 +170,34 @@ struct Armour<'a> {
 }
 
 /// What the window shows.  Returns what was asked for in its rows.
+///
+/// `wow` is the character and armour rows.  Races and armour sets are
+/// World of Warcraft's, so another game's model is shown without them.
 fn body(
     ui: &mut egui::Ui,
     mesh: Option<Arc<Mesh3dCpu>>,
-    who: Character<'_>,
-    row: Armour<'_>,
+    wow: Option<(Character<'_>, Armour<'_>)>,
 ) -> Asked {
     let frame = egui::Frame::central_panel(ui.style()).fill(rd::BG_APP);
     frame
         .show(ui, |ui| {
-            let open = character(ui, who);
+            let (open, row) = match wow {
+                Some((who, row)) => (character(ui, who), Some(row)),
+                None => (None, None),
+            };
+            let nothing = if row.is_some() { NOTHING } else { NO_MODEL };
             let dress = match mesh {
                 Some(mesh) => {
-                    let dress = armour(ui, row.typed, row.suggestions, row.wearing, row.problem);
+                    let dress = row.and_then(|row| {
+                        armour(ui, row.typed, row.suggestions, row.wearing, row.problem)
+                    });
                     ui.label(egui::RichText::new(HINT).color(rd::FG_MUTED));
                     let size = ui.available_size().max(egui::Vec2::splat(64.0));
                     crate::viewport3d::paint_mesh_sized(ui, mesh, size);
                     dress
                 }
                 None => {
-                    ui.label(egui::RichText::new(NOTHING).color(rd::FG_MUTED));
+                    ui.label(egui::RichText::new(nothing).color(rd::FG_MUTED));
                     None
                 }
             };
@@ -251,6 +261,10 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
             }
         }
     }
+    let wow = app
+        .handler
+        .as_ref()
+        .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft);
     let mut who = std::mem::take(&mut app.body_query);
     let mut typed = std::mem::take(&mut app.set_query);
     let wearing = app.worn_name.clone();
@@ -271,7 +285,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
             suggestions: &bodies,
             problem: body_problem.as_deref(),
         };
-        let asked = body(ui, mesh.clone(), who, row);
+        let asked = body(ui, mesh.clone(), wow.then_some((who, row)));
         (asked, ui.input(|i| i.viewport().close_requested()))
     });
     app.body_query = who;
@@ -366,8 +380,7 @@ mod tests {
             body(
                 ui,
                 Some(triangle()),
-                nobody(&mut String::new()),
-                no_armour(&mut String::new()),
+                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
             );
         });
         assert!(canvas);
@@ -426,13 +439,33 @@ mod tests {
             body(
                 ui,
                 None,
-                nobody(&mut String::new()),
-                no_armour(&mut String::new()),
+                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
             );
         });
         assert!(nodes
             .iter()
             .any(|n| n.role() == Role::TextInput && n.label() == Some(BODY_SEARCH)));
+    }
+
+    #[test]
+    fn a_model_of_another_game_gets_no_character_or_armour_rows() {
+        let nodes = nodes(|ui| {
+            body(ui, Some(triangle()), None);
+        });
+        assert!(nodes.iter().any(|n| n.role() == Role::Canvas));
+        assert!(
+            !nodes.iter().any(|n| n.role() == Role::TextInput),
+            "races and armour sets are World of Warcraft's"
+        );
+    }
+
+    #[test]
+    fn with_no_model_another_game_is_not_told_to_type_a_race() {
+        let (_, words) = drawn(|ui| {
+            body(ui, None, None);
+        });
+        assert!(!words.contains(&NOTHING.to_string()), "{words:?}");
+        assert!(words.contains(&NO_MODEL.to_string()), "{words:?}");
     }
 
     fn no_armour(typed: &mut String) -> Armour<'_> {
@@ -516,8 +549,7 @@ mod tests {
             body(
                 ui,
                 None,
-                nobody(&mut String::new()),
-                no_armour(&mut String::new()),
+                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
             );
         });
         assert!(!canvas);

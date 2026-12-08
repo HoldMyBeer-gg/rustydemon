@@ -16,6 +16,10 @@ impl PreviewPlugin for PcxPreview {
         ".pcx image"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Any
+    }
+
     fn can_preview(&self, filename: &str, data: &[u8]) -> bool {
         if !filename.to_ascii_lowercase().ends_with(".pcx") {
             return false;

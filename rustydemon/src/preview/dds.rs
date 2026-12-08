@@ -199,6 +199,10 @@ impl PreviewPlugin for DdsPreview {
         ".dds texture"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Any
+    }
+
     fn can_preview(&self, filename: &str, data: &[u8]) -> bool {
         claims(filename, data)
     }

@@ -13,6 +13,10 @@ impl PreviewPlugin for AudioPreview {
         "audio"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Any
+    }
+
     fn can_preview(&self, filename: &str, data: &[u8]) -> bool {
         let lower = filename.to_ascii_lowercase();
         if !(lower.ends_with(".wav") || lower.ends_with(".mp3") || lower.ends_with(".ogg")) {

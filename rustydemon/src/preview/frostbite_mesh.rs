@@ -320,6 +320,10 @@ impl PreviewPlugin for FrostbiteMeshPreview {
         "Frostbite mesh"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Frostbite
+    }
+
     fn can_preview(&self, filename: &str, _data: &[u8]) -> bool {
         filename.ends_with(".MeshSet")
     }

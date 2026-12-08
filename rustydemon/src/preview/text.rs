@@ -10,6 +10,10 @@ impl PreviewPlugin for TextPreview {
         "text"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Any
+    }
+
     fn can_preview(&self, filename: &str, data: &[u8]) -> bool {
         crate::text_preview::decode(Some(filename), data).is_some()
     }

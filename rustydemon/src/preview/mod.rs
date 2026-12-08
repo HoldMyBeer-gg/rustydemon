@@ -69,6 +69,8 @@ pub mod tex;
 pub mod text;
 pub mod texture;
 pub mod vid;
+#[cfg(test)]
+mod viewers_tests;
 
 use std::sync::Arc;
 
@@ -289,6 +291,31 @@ pub struct SiblingFetcher<'a> {
     pub frostbite_look: &'a dyn Fn(&str) -> frostbite_mesh::Look,
 }
 
+/// The engine a viewer's format belongs to.  The viewer dropdown offers
+/// a game the viewers of its own engine and the general ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// A format any game may carry: plain text, sound, common pictures.
+    Any,
+    /// Blizzard's own games.  One game's format can turn up in another,
+    /// so they are offered together.
+    Blizzard,
+    /// Diablo Immortal's engine.
+    Messiah,
+    /// Dragon Age: Inquisition's engine.
+    Frostbite,
+}
+
+impl Family {
+    pub fn of(game: rustydemon_lib::GameType) -> Self {
+        match game {
+            rustydemon_lib::GameType::Anbs => Family::Messiah,
+            rustydemon_lib::GameType::DragonAgeInquisition => Family::Frostbite,
+            _ => Family::Blizzard,
+        }
+    }
+}
+
 /// Plug-in interface for format-specific preview panels.
 ///
 /// Implementers go under `src/preview/` and register themselves in
@@ -298,6 +325,11 @@ pub trait PreviewPlugin: Send + Sync {
     /// and future plugin-management UI.
     #[allow(dead_code)]
     fn name(&self) -> &str;
+
+    /// The engine the format belongs to.
+    fn family(&self) -> Family {
+        Family::Blizzard
+    }
 
     /// Return `true` if this plugin should handle the given file.
     ///
@@ -403,11 +435,17 @@ pub fn run_with_override(
     Some(plugin.build(name, data, ctx, siblings))
 }
 
-/// Names of every registered plugin, in the same order as
-/// [`registry`].  The preview panel uses this to populate its
-/// "Viewer:" override dropdown.
-pub fn plugin_names() -> Vec<String> {
-    registry().iter().map(|p| p.name().to_owned()).collect()
+/// The viewers worth offering for `game`, each with its place in
+/// [`registry`]: those of the game's engine and the general ones.  With
+/// no game given, all of them.
+pub fn viewers_for(game: Option<rustydemon_lib::GameType>) -> Vec<(usize, String)> {
+    let family = game.map(Family::of);
+    registry()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| family.is_none_or(|f| p.family() == Family::Any || p.family() == f))
+        .map(|(at, p)| (at, p.name().to_owned()))
+        .collect()
 }
 
 /// Encode a `Mesh3dCpu` as Wavefront OBJ.  Used by model preview

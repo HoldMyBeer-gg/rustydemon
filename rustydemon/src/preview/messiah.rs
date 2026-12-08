@@ -26,6 +26,10 @@ impl PreviewPlugin for MessiahMeshPreview {
         "Messiah mesh (Diablo Immortal)"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Messiah
+    }
+
     fn can_preview(&self, _filename: &str, data: &[u8]) -> bool {
         looks_like_mesh(data)
     }
@@ -229,6 +233,10 @@ pub struct MessiahTexturePreview;
 impl PreviewPlugin for MessiahTexturePreview {
     fn name(&self) -> &str {
         "Messiah texture (Diablo Immortal)"
+    }
+
+    fn family(&self) -> super::Family {
+        super::Family::Messiah
     }
 
     fn can_preview(&self, _filename: &str, data: &[u8]) -> bool {

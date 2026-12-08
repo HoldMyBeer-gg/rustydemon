@@ -85,7 +85,9 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     let mut open_model_window = false;
     let mut export_choice: Option<ExportChoice> = None;
     if sel.data.is_some() {
-        let names = crate::preview::plugin_names();
+        // Only the viewers that can mean something in the open game.
+        let game = app.handler.as_ref().map(|h| h.config.game_type);
+        let names = crate::preview::viewers_for(game);
         // Plugin-provided exports (e.g. "Export As PNG", "Export As BK2").
         let labels: Vec<&str> = sel
             .preview
@@ -622,16 +624,20 @@ pub(crate) fn variant_combo(
     picked
 }
 
-/// The viewer override dropdown. Returns the new choice when the user picks
+/// The viewer override dropdown: `names` is each viewer on offer with its
+/// place in the registry. Returns the new choice when the user picks
 /// one: `Some(None)` for Auto, `Some(Some(i))` for plugin `i`.
 pub(crate) fn viewer_combo(
     ui: &mut egui::Ui,
     current: Option<usize>,
-    names: &[String],
+    names: &[(usize, String)],
 ) -> Option<Option<usize>> {
     let current_label = match current {
         None => "Auto".to_string(),
-        Some(i) => names.get(i).cloned().unwrap_or_else(|| format!("#{i}")),
+        Some(i) => names
+            .iter()
+            .find(|(at, _)| *at == i)
+            .map_or_else(|| format!("#{i}"), |(_, name)| name.clone()),
     };
     let mut change = None;
     let combo = egui::ComboBox::from_id_salt("preview_override")
@@ -640,12 +646,12 @@ pub(crate) fn viewer_combo(
             if ui.selectable_label(current.is_none(), "Auto").clicked() {
                 change = Some(None);
             }
-            for (i, name) in names.iter().enumerate() {
+            for (i, name) in names {
                 if ui
-                    .selectable_label(current == Some(i), name.as_str())
+                    .selectable_label(current == Some(*i), name.as_str())
                     .clicked()
                 {
-                    change = Some(Some(i));
+                    change = Some(Some(*i));
                 }
             }
         });
@@ -661,7 +667,7 @@ pub(crate) fn viewer_combo(
 fn viewer_row(
     ui: &mut egui::Ui,
     current: Option<usize>,
-    names: &[String],
+    names: &[(usize, String)],
     export_labels: &[&str],
 ) -> (Option<Option<usize>>, Option<ExportChoice>) {
     ui.horizontal(|ui| {
@@ -775,7 +781,7 @@ mod export_menu_tests {
     #[test]
     fn the_export_button_sits_beside_the_viewer_dropdown() {
         let mut row: Vec<(Role, String)> = nodes(|ui| {
-            super::viewer_row(ui, None, &["BLP".to_string()], &["Export As PNG"]);
+            super::viewer_row(ui, None, &[(0, "BLP".to_string())], &["Export As PNG"]);
         })
         .iter()
         .filter(|n| matches!(n.role(), Role::Button | Role::ComboBox))
