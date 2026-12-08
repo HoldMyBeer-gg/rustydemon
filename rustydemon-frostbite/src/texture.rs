@@ -44,6 +44,11 @@ const FOURCC: &[(i32, &str)] = &[
     (0x15, "DXT5"),
 ];
 
+/// Plain pixels of four bytes: red, green, blue, alpha.  The byte order
+/// is read off the skin tone ramps, which are skin coloured this way
+/// round and blue the other.
+const RGBA8: i32 = 0x0B;
+
 /// The fixed part of a texture resource.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureHeader {
@@ -105,11 +110,16 @@ impl TextureHeader {
 
     /// The texture as a DDS file: a header, then the chunk as it is.
     pub fn to_dds(&self, chunk: &[u8]) -> Result<Vec<u8>, FrostbiteError> {
-        let Some(fourcc) = self.format_name() else {
-            return malformed(format!(
-                "pixel format 0x{:02x} is not read yet",
-                self.format
-            ));
+        let plain = self.format == RGBA8;
+        let fourcc = match self.format_name() {
+            Some(name) => name.as_bytes(),
+            None if plain => &[0; 4],
+            None => {
+                return malformed(format!(
+                    "pixel format 0x{:02x} is not read yet",
+                    self.format
+                ))
+            }
         };
         if chunk.len() < self.mip_sizes[0] as usize {
             return malformed(format!(
@@ -118,18 +128,24 @@ impl TextureHeader {
                 chunk.len()
             ));
         }
-        // Caps, height, width, pixel format, mip count, linear size.
-        const FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x1000 | 0x2_0000 | 0x8_0000;
+        // Caps, height, width, pixel format, mip count; then the size of
+        // the largest mip for blocks, the length of a row for plain pixels.
+        const FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x1000 | 0x2_0000;
         // Texture, with mips, as a complex surface.
         const CAPS: u32 = 0x1000 | 0x40_0000 | 0x8;
+        let (flags, size) = if plain {
+            (FLAGS | 0x8, u32::from(self.width) * 4)
+        } else {
+            (FLAGS | 0x8_0000, self.mip_sizes[0])
+        };
         let mut out = Vec::with_capacity(HEADER_LEN + chunk.len());
         out.extend(b"DDS ");
         for v in [
             124,
-            FLAGS,
+            flags,
             u32::from(self.height),
             u32::from(self.width),
-            self.mip_sizes[0],
+            size,
             0,
             u32::from(self.mips),
         ] {
@@ -137,9 +153,17 @@ impl TextureHeader {
         }
         out.extend([0u8; 44]);
         out.extend(32u32.to_le_bytes());
-        out.extend(0x4u32.to_le_bytes());
-        out.extend(fourcc.as_bytes());
-        out.extend([0u8; 20]);
+        if plain {
+            // Plain pixels with alpha, 32 bits each, and where each
+            // channel sits: red in the first byte, alpha in the last.
+            for v in [0x41, 0, 32, 0xFF, 0xFF00, 0xFF_0000, 0xFF00_0000] {
+                out.extend(u32::to_le_bytes(v));
+            }
+        } else {
+            out.extend(0x4u32.to_le_bytes());
+            out.extend(fourcc);
+            out.extend([0u8; 20]);
+        }
         out.extend(CAPS.to_le_bytes());
         out.extend([0u8; 16]);
         debug_assert_eq!(out.len(), HEADER_LEN);
