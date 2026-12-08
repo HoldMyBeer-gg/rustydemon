@@ -365,8 +365,9 @@ impl CascExplorerApp {
                 let root_ty = handler.root_type_name();
                 let idx = handler.local_index_count();
                 let enc = handler.encoding_count();
+                let patch = patch_note(handler.frostbite().and_then(|a| a.patch_dir()));
                 self.status = format!(
-                    "Opened: {} ({})  |  root={root_ty}  entries={count}  names={fnames}  idx={idx}  enc={enc}",
+                    "Opened: {} ({})  |  root={root_ty}  entries={count}  names={fnames}  idx={idx}  enc={enc}{patch}",
                     path.display(),
                     handler.config.product,
                 );
@@ -1057,6 +1058,36 @@ fn collect_file_hashes(folder: &rustydemon_lib::CascFolder, out: &mut Vec<u64>) 
     }
     for sub in folder.folders.values() {
         collect_file_hashes(sub, out);
+    }
+}
+
+/// What the status line adds for an install read with a patch laid over
+/// it: the patch's folder under `Update`, so a mod manager's merged patch
+/// can be told from the game's own.
+fn patch_note(patch_data_dir: Option<&std::path::Path>) -> String {
+    patch_data_dir
+        .and_then(|dir| dir.parent()?.file_name()?.to_str())
+        .map(|folder| format!("  patch={folder}"))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod patch_note_tests {
+    use super::patch_note;
+    use std::path::Path;
+
+    #[test]
+    fn an_install_read_with_a_patch_names_the_patch_folder() {
+        let dir = Path::new("game")
+            .join("Update")
+            .join("Patch_ModManagerMerge")
+            .join("Data");
+        assert_eq!(patch_note(Some(&dir)), "  patch=Patch_ModManagerMerge");
+    }
+
+    #[test]
+    fn an_install_without_a_patch_adds_nothing() {
+        assert_eq!(patch_note(None), "");
     }
 }
 

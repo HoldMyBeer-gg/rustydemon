@@ -578,3 +578,135 @@ pub fn ebx_material() -> Vec<u8> {
     b.extend(arrays);
     b
 }
+
+// ── A patch laid over an install ─────────────────────────────────────────────
+
+/// The staff's description as the patch replaces it, whole.
+pub const SHA_PATCH_STAFF: [u8; 20] = [0x11; 20];
+/// The wand: the base staff payload with a change laid over it.  This
+/// hash names the result and is in no catalogue.
+pub const SHA_WAND: [u8; 20] = [0x12; 20];
+pub const SHA_WAND_DELTA: [u8; 20] = [0x13; 20];
+/// A resource only the patch has.
+pub const SHA_ORB: [u8; 20] = [0x14; 20];
+/// What the wand's change puts ahead of the staff's bytes.
+pub const WAND_PREFIX: &[u8] = b"wand:";
+
+pub fn lz4_block(plain_len: u32, packed: &[u8]) -> Vec<u8> {
+    let mut b = plain_len.to_be_bytes().to_vec();
+    b.extend(0x0970u16.to_be_bytes());
+    b.extend((packed.len() as u16).to_be_bytes());
+    b.extend(packed);
+    b
+}
+
+/// A stored block that leaves its stored size at zero, as a full 64 KiB
+/// block must: the size does not fit in two bytes.
+pub fn raw_block_unsized(plain: &[u8]) -> Vec<u8> {
+    let mut b = (plain.len() as u32).to_be_bytes().to_vec();
+    b.extend(0x0071u16.to_be_bytes());
+    b.extend([0u8; 2]);
+    b.extend(plain);
+    b
+}
+
+/// One step of a change: its kind in the top four bits, a count below.
+pub fn delta_step(kind: u32, count: u32) -> Vec<u8> {
+    (kind << 28 | count).to_be_bytes().to_vec()
+}
+
+/// Lay a patch under `Update/<folder>` of an install made by [`install`].
+/// `staff` is what the patch makes of `DA3/Props/Staff`.
+pub fn add_patch(install: &Install, folder: &str, version: u32, staff: &[u8]) {
+    let patch = install.root.join("Update").join(folder);
+    let data = patch.join("Data");
+    let win = data.join("Win32").join("levels");
+    fs::create_dir_all(&win).unwrap();
+    fs::write(
+        patch.join("package.mft"),
+        format!("Name patch\r\nAuthoritative\r\nVersion {version}\r\n"),
+    )
+    .unwrap();
+
+    let staff = raw_block(staff);
+    let mut wand = delta_step(3, 1);
+    wand.extend(raw_block(WAND_PREFIX));
+    wand.extend(delta_step(0, 1));
+    let orb = raw_block(b"orb");
+    let mut cas = Vec::new();
+    let mut cat = b"NyanNyanNyanNyan".to_vec();
+    for (sha, payload) in [
+        (SHA_PATCH_STAFF, &staff),
+        (SHA_WAND_DELTA, &wand),
+        (SHA_ORB, &orb),
+    ] {
+        cat.extend(sha);
+        cat.extend((cas.len() as u32).to_le_bytes());
+        cat.extend((payload.len() as u32).to_le_bytes());
+        cat.extend(1u32.to_le_bytes());
+        cas.extend(payload);
+    }
+    fs::write(data.join("cas_01.cas"), cas).unwrap();
+    fs::write(data.join("cas.cat"), cat).unwrap();
+    let layout = encode(&V::Obj(vec![("head", V::Int(2))]));
+    fs::write(data.join("layout.toc"), signed_toc(&layout, None)).unwrap();
+
+    let bundle = encode(&V::Obj(vec![
+        (
+            "ebx",
+            V::List(vec![
+                V::Obj(vec![
+                    ("name", V::Str("DA3/Props/Staff")),
+                    ("sha1", V::Sha(SHA_PATCH_STAFF)),
+                    ("casPatchType", V::Int(1)),
+                ]),
+                V::Obj(vec![
+                    ("name", V::Str("DA3/Props/Wand")),
+                    ("sha1", V::Sha(SHA_WAND)),
+                    ("casPatchType", V::Int(2)),
+                    ("baseSha1", V::Sha(SHA_EBX)),
+                    ("deltaSha1", V::Sha(SHA_WAND_DELTA)),
+                ]),
+            ]),
+        ),
+        (
+            "res",
+            V::List(vec![V::Obj(vec![
+                ("name", V::Str("da3/props/orb_mesh")),
+                ("sha1", V::Sha(SHA_ORB)),
+                ("originalSize", V::Long(3)),
+                ("resType", V::Int(MESH_SET as i32)),
+                ("resMeta", V::Blob(vec![6; 16])),
+                ("resRid", V::Long(0)),
+                ("casPatchType", V::Int(1)),
+            ])]),
+        ),
+    ]));
+    let mut sb = b"patch junk".to_vec();
+    let at_bundle = sb.len();
+    sb.extend(&bundle);
+    fs::write(win.join("one.sb"), sb).unwrap();
+    let toc = encode(&V::Obj(vec![
+        ("cas", V::Bool(true)),
+        (
+            "bundles",
+            V::List(vec![
+                // Unchanged: its listing is in the base superbundle, at a
+                // place this patch's own file does not reach.
+                V::Obj(vec![
+                    ("id", V::Str("win32/levels/one")),
+                    ("offset", V::Long(9_000_000)),
+                    ("size", V::Int(64)),
+                    ("base", V::Bool(true)),
+                ]),
+                V::Obj(vec![
+                    ("id", V::Str("win32/levels/one_patched")),
+                    ("offset", V::Long(at_bundle as i64)),
+                    ("size", V::Int(bundle.len() as i32)),
+                    ("delta", V::Bool(true)),
+                ]),
+            ]),
+        ),
+    ]));
+    fs::write(win.join("one.toc"), signed_toc(&toc, None)).unwrap();
+}

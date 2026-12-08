@@ -45,6 +45,9 @@ pub mod ebx;
 pub mod fixture;
 pub mod material;
 pub mod mesh;
+pub mod patch;
+#[cfg(test)]
+mod patch_tests;
 pub mod shade;
 #[cfg(test)]
 mod tests;
@@ -379,34 +382,97 @@ pub fn parse_cat(data: &[u8]) -> Result<HashMap<[u8; 20], CatEntry>> {
 /// ```text
 /// block:
 ///   u32 BE  size once unpacked
-///   u16 BE  kind: 0x0270 zlib, 0x0070 or 0x0071 stored, 0x0000 zeros
-///   u16 BE  size as stored (absent meaning for zeros)
+///   u16 BE  kind: 0x0270 zlib, 0x0970 LZ4, 0x0070 or 0x0071 stored,
+///           0x0000 zeros
+///   u16 BE  size as stored (absent meaning for zeros; zero on a stored
+///           block means the unpacked size, which may not fit here)
 ///   ...     the stored bytes
 /// ```
 pub fn unpack_blocks(raw: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut c = Cursor { data: raw, at: 0 };
     while c.at < raw.len() {
-        let at = c.at;
-        let full = u32::from_be_bytes(c.array()?) as usize;
-        let kind = u16::from_be_bytes(c.array()?);
-        let packed = usize::from(u16::from_be_bytes(c.array()?));
-        match kind {
-            0x0270 => {
-                let before = out.len();
-                flate2::read::ZlibDecoder::new(c.take(packed)?)
-                    .read_to_end(&mut out)
-                    .map_err(|e| FrostbiteError::Decompress(e.to_string()))?;
-                if out.len() - before != full {
-                    return malformed(format!("zlib block at {at} is not the size it says"));
-                }
-            }
-            0x0070 | 0x0071 => out.extend_from_slice(c.take(packed)?),
-            0x0000 => out.resize(out.len() + full, 0),
-            other => return malformed(format!("unknown block kind 0x{other:04x} at {at}")),
-        }
+        unpack_block(&mut c, &mut out)?;
     }
     Ok(out)
+}
+
+/// Unpack the one block the cursor stands at onto the end of `out`.
+fn unpack_block(c: &mut Cursor<'_>, out: &mut Vec<u8>) -> Result<()> {
+    let at = c.at;
+    let full = u32::from_be_bytes(c.array()?) as usize;
+    let kind = u16::from_be_bytes(c.array()?);
+    let packed = usize::from(u16::from_be_bytes(c.array()?));
+    match kind {
+        0x0270 => {
+            let before = out.len();
+            flate2::read::ZlibDecoder::new(c.take(packed)?)
+                .read_to_end(out)
+                .map_err(|e| FrostbiteError::Decompress(e.to_string()))?;
+            if out.len() - before != full {
+                return malformed(format!("zlib block at {at} is not the size it says"));
+            }
+        }
+        0x0970 => {
+            let before = out.len();
+            unpack_lz4(c.take(packed)?, out)?;
+            if out.len() - before != full {
+                return malformed(format!("lz4 block at {at} is not the size it says"));
+            }
+        }
+        0x0070 | 0x0071 => {
+            out.extend_from_slice(c.take(if packed == 0 { full } else { packed })?)
+        }
+        0x0000 => out.resize(out.len() + full, 0),
+        other => return malformed(format!("unknown block kind 0x{other:04x} at {at}")),
+    }
+    Ok(())
+}
+
+/// Unpack one LZ4 block onto the end of `out`.  A match may reach back
+/// only into what this block has written.
+///
+/// ```text
+/// sequence:
+///   u8      high four bits: literal count, low four: match length less 4;
+///           a count of 15 goes on in further bytes, each added, until
+///           one is below 255
+///   ...     the literals
+///   u16 LE  how far back the match starts (absent after the last literals)
+/// ```
+fn unpack_lz4(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    let start = out.len();
+    let mut c = Cursor { data: src, at: 0 };
+    let long = |c: &mut Cursor<'_>, mut n: usize| -> Result<usize> {
+        if n == 15 {
+            loop {
+                let more = c.byte()?;
+                n += usize::from(more);
+                if more != 255 {
+                    break;
+                }
+            }
+        }
+        Ok(n)
+    };
+    while c.at < src.len() {
+        let token = c.byte()?;
+        let literals = long(&mut c, usize::from(token >> 4))?;
+        out.extend_from_slice(c.take(literals)?);
+        if c.at == src.len() {
+            break;
+        }
+        let back = usize::from(u16::from_le_bytes(c.array()?));
+        let length = long(&mut c, usize::from(token & 15))? + 4;
+        if back == 0 || back > out.len() - start {
+            return malformed(format!("lz4 match reaches {back} back at {}", c.at));
+        }
+        // Byte by byte: a match may run into the bytes it is writing.
+        for _ in 0..length {
+            out.push(out[out.len() - back]);
+        }
+    }
+    Ok(())
 }
 
 // ── A whole install ──────────────────────────────────────────────────────────
@@ -424,8 +490,12 @@ pub struct ResEntry {
 
 /// An opened install: every name it holds, and the means to read each.
 pub struct Archive {
-    data_dir: PathBuf,
-    cat: HashMap<[u8; 20], CatEntry>,
+    /// Where payloads are kept: the patch first when there is one, then
+    /// the install's own archives.
+    layers: Vec<Layer>,
+    /// Payloads made by laying a change over a base payload, by the hash
+    /// of the result: (base, change).
+    deltas: HashMap<[u8; 20], ([u8; 20], [u8; 20])>,
     ebx: HashMap<String, [u8; 20]>,
     res: HashMap<(String, u32), ResEntry>,
     chunks: HashMap<[u8; 16], [u8; 20]>,
@@ -433,6 +503,12 @@ pub struct Archive {
     ebx_by_guid: OnceLock<HashMap<[u8; 16], String>>,
     /// Which variation databases point at each file, filled on first use.
     variation_dbs: OnceLock<VariationIndex>,
+}
+
+/// One `Data` folder: its archives and the catalogue of what is in them.
+struct Layer {
+    dir: PathBuf,
+    cat: HashMap<[u8; 20], CatEntry>,
 }
 
 /// Variation database names, and for each file id the databases (by their
@@ -446,7 +522,10 @@ struct VariationIndex {
 impl std::fmt::Debug for Archive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Archive")
-            .field("data_dir", &self.data_dir)
+            .field(
+                "data_dirs",
+                &self.layers.iter().map(|l| &l.dir).collect::<Vec<_>>(),
+            )
             .field("ebx", &self.ebx.len())
             .field("res", &self.res.len())
             .field("chunks", &self.chunks.len())
@@ -485,40 +564,63 @@ impl Archive {
     ///
     /// Reads the catalogue and every superbundle's listing.  The first
     /// listing of a name wins, as superbundles repeat what they share.
+    ///
+    /// When the install has a patch under `Update` (see
+    /// [`patch::patch_data_dir`]) it is read first, so what it replaces,
+    /// changes or adds is what the names give.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
         let data_dir = root.join("Data");
-        let cat_path = data_dir.join("cas.cat");
-        if !cat_path.is_file() {
+        if !data_dir.join("cas.cat").is_file() {
             return Err(FrostbiteError::NotAnInstall(root.to_owned()));
         }
         let mut archive = Archive {
-            cat: parse_cat(&read_file(&cat_path)?)?,
-            data_dir,
+            layers: Vec::new(),
+            deltas: HashMap::new(),
             ebx: HashMap::new(),
             res: HashMap::new(),
             chunks: HashMap::new(),
             ebx_by_guid: OnceLock::new(),
             variation_dbs: OnceLock::new(),
         };
-        let mut tocs = Vec::new();
-        let win = archive.data_dir.join("Win32");
-        if win.is_dir() {
-            toc_files(&win, &mut tocs)?;
+        let patch_dir = patch::patch_data_dir(root);
+        for dir in patch_dir.iter().chain([&data_dir]) {
+            archive.layers.push(Layer {
+                cat: parse_cat(&read_file(&dir.join("cas.cat"))?)?,
+                dir: dir.clone(),
+            });
         }
-        tocs.sort();
-        for toc in tocs {
-            archive.add_superbundle(&toc)?;
+        for (dir, is_patch) in patch_dir
+            .iter()
+            .map(|d| (d, true))
+            .chain([(&data_dir, false)])
+        {
+            let mut tocs = Vec::new();
+            let win = dir.join("Win32");
+            if win.is_dir() {
+                toc_files(&win, &mut tocs)?;
+            }
+            tocs.sort();
+            for toc in tocs {
+                archive.add_superbundle(&toc, is_patch)?;
+            }
         }
         Ok(archive)
     }
 
-    fn add_superbundle(&mut self, toc_path: &Path) -> Result<()> {
+    /// Take in one superbundle's listing.  In a patch, a bundle marked
+    /// `base` is unchanged and its listing sits in the install's own
+    /// superbundle, read in its turn; only the others are in this one.
+    fn add_superbundle(&mut self, toc_path: &Path, is_patch: bool) -> Result<()> {
         let raw = read_file(toc_path)?;
         let toc = parse_db(&toc_body(&raw)?)?;
         self.add_chunks(toc.list("chunks"));
-        let bundles = toc.list("bundles");
         let in_cas = toc.get("cas").and_then(Value::as_bool).unwrap_or(false);
+        let bundles: Vec<&Value> = toc
+            .list("bundles")
+            .iter()
+            .filter(|b| !(is_patch && b.get("base").and_then(Value::as_bool).unwrap_or(false)))
+            .collect();
         if !in_cas || bundles.is_empty() {
             return Ok(());
         }
@@ -539,6 +641,7 @@ impl Archive {
             let bundle = parse_db(&buf)?;
             for e in bundle.list("ebx") {
                 if let (Some(name), Some(sha)) = (name_of(e), sha_of(e)) {
+                    self.note_delta(e, sha);
                     self.ebx.entry(name).or_insert(sha);
                 }
             }
@@ -546,6 +649,7 @@ impl Archive {
                 let (Some(name), Some(sha1)) = (name_of(e), sha_of(e)) else {
                     continue;
                 };
+                self.note_delta(e, sha1);
                 let int = |n: &str| e.get(n).and_then(Value::as_i64).unwrap_or(0);
                 self.res
                     .entry((name, int("resType") as u32))
@@ -560,9 +664,22 @@ impl Archive {
                         rid: int("resRid"),
                     });
             }
+            for e in bundle.list("chunks") {
+                if let Some(sha) = sha_of(e) {
+                    self.note_delta(e, sha);
+                }
+            }
             self.add_chunks(bundle.list("chunks"));
         }
         Ok(())
+    }
+
+    /// Remember an entry that is a base payload with a change laid over.
+    fn note_delta(&mut self, entry: &Value, sha: [u8; 20]) {
+        let part = |name: &str| entry.get(name).and_then(Value::as_sha1);
+        if let (Some(base), Some(delta)) = (part("baseSha1"), part("deltaSha1")) {
+            self.deltas.entry(sha).or_insert((base, delta));
+        }
     }
 
     /// Chunks listed without a hash live inside their superbundle, not in
@@ -572,6 +689,14 @@ impl Archive {
             if let (Some(id), Some(sha)) = (c.get("id").and_then(Value::as_guid), sha_of(c)) {
                 self.chunks.entry(id).or_insert(sha);
             }
+        }
+    }
+
+    /// The `Data` folder of the patch laid over this install, if any.
+    pub fn patch_dir(&self) -> Option<&Path> {
+        match self.layers.as_slice() {
+            [patch, _base] => Some(&patch.dir),
+            _ => None,
         }
     }
 
@@ -649,31 +774,44 @@ impl Archive {
 
     /// A payload's bytes by its SHA-1, unpacked.
     pub fn read_payload(&self, sha: &[u8; 20]) -> Result<Vec<u8>> {
-        let Some(at) = self.cat.get(sha) else {
-            return Err(FrostbiteError::NotFound(format!(
-                "payload {} in the catalogue",
-                hex(sha)
-            )));
-        };
-        let path = self.data_dir.join(format!("cas_{:02}.cas", at.archive));
-        let mut f = open_file(&path)?;
-        let mut raw = vec![0; at.size as usize];
-        f.seek(SeekFrom::Start(u64::from(at.offset)))?;
-        f.read_exact(&mut raw)?;
-        unpack_blocks(&raw)
+        if self.place(sha).is_none() {
+            if let Some((base, delta)) = self.deltas.get(sha) {
+                return patch::apply_delta(&self.read_stored(base)?, &self.read_stored(delta)?);
+            }
+        }
+        unpack_blocks(&self.read_stored(sha)?)
     }
 
     /// The first block of a payload, unpacked: up to 64 KiB of its start,
-    /// for reading a header without the rest.
+    /// for reading a header without the rest.  A payload made from a
+    /// base and a change is given whole.
     pub fn read_payload_start(&self, sha: &[u8; 20]) -> Result<Vec<u8>> {
-        let Some(at) = self.cat.get(sha) else {
+        let Some((layer, at)) = self.place(sha) else {
+            return self.read_payload(sha);
+        };
+        first_block(&mut open_file(&layer.archive(at))?, at)
+    }
+
+    /// Which layer holds a payload, and where in it.
+    fn place(&self, sha: &[u8; 20]) -> Option<(&Layer, &CatEntry)> {
+        self.layers
+            .iter()
+            .find_map(|layer| Some((layer, layer.cat.get(sha)?)))
+    }
+
+    /// A payload's bytes as the archive keeps them, still packed.
+    fn read_stored(&self, sha: &[u8; 20]) -> Result<Vec<u8>> {
+        let Some((layer, at)) = self.place(sha) else {
             return Err(FrostbiteError::NotFound(format!(
                 "payload {} in the catalogue",
                 hex(sha)
             )));
         };
-        let path = self.data_dir.join(format!("cas_{:02}.cas", at.archive));
-        first_block(&mut open_file(&path)?, at)
+        let mut f = open_file(&layer.archive(at))?;
+        let mut raw = vec![0; at.size as usize];
+        f.seek(SeekFrom::Start(u64::from(at.offset)))?;
+        f.read_exact(&mut raw)?;
+        Ok(raw)
     }
 
     /// The name of the asset whose description has this file id.
@@ -689,19 +827,24 @@ impl Archive {
     pub fn index_ebx_guids(&self) -> &HashMap<[u8; 16], String> {
         self.ebx_by_guid.get_or_init(|| {
             // In file order, so each archive is walked once front to back.
-            let mut todo: Vec<(&CatEntry, &str)> = self
-                .ebx
-                .iter()
-                .filter_map(|(name, sha)| Some((self.cat.get(sha)?, name.as_str())))
-                .collect();
-            todo.sort_by_key(|(at, _)| (at.archive, at.offset));
-            let mut out = HashMap::with_capacity(todo.len());
-            let mut open: Option<(u32, fs::File)> = None;
-            for (at, name) in todo {
-                if open.as_ref().is_none_or(|(n, _)| *n != at.archive) {
-                    let path = self.data_dir.join(format!("cas_{:02}.cas", at.archive));
-                    match fs::File::open(path) {
-                        Ok(f) => open = Some((at.archive, f)),
+            let mut todo = Vec::new();
+            let mut made = Vec::new();
+            for (name, sha) in &self.ebx {
+                let layer = self.layers.iter().position(|l| l.cat.contains_key(sha));
+                match layer {
+                    Some(layer) => todo.push((layer, &self.layers[layer].cat[sha], name)),
+                    None if self.deltas.contains_key(sha) => made.push((name, sha)),
+                    None => {}
+                }
+            }
+            todo.sort_by_key(|(layer, at, _)| (*layer, at.archive, at.offset));
+            let mut out = HashMap::with_capacity(self.ebx.len());
+            let mut open: Option<((usize, u32), fs::File)> = None;
+            for (layer, at, name) in todo {
+                let which = (layer, at.archive);
+                if open.as_ref().is_none_or(|(n, _)| *n != which) {
+                    match fs::File::open(self.layers[layer].archive(at)) {
+                        Ok(f) => open = Some((which, f)),
                         Err(_) => continue,
                     }
                 }
@@ -710,7 +853,12 @@ impl Archive {
                 };
                 // An asset that will not read is left out, not fatal.
                 if let Some(guid) = first_block(file, at).ok().and_then(|b| ebx::file_guid(&b)) {
-                    out.entry(guid).or_insert_with(|| name.to_owned());
+                    out.entry(guid).or_insert_with(|| name.clone());
+                }
+            }
+            for (name, sha) in made {
+                if let Some(guid) = self.read_payload(sha).ok().and_then(|b| ebx::file_guid(&b)) {
+                    out.entry(guid).or_insert_with(|| name.clone());
                 }
             }
             out
@@ -812,12 +960,22 @@ impl Archive {
     }
 }
 
+impl Layer {
+    /// The archive file a catalogue entry points into.
+    fn archive(&self, at: &CatEntry) -> PathBuf {
+        self.dir.join(format!("cas_{:02}.cas", at.archive))
+    }
+}
+
 /// Read and unpack the first block of the payload at `at`.
 fn first_block(file: &mut fs::File, at: &CatEntry) -> Result<Vec<u8>> {
     let mut head = [0u8; 8];
     file.seek(SeekFrom::Start(u64::from(at.offset)))?;
     file.read_exact(&mut head)?;
-    let stored = usize::from(u16::from_be_bytes([head[6], head[7]]));
+    let mut stored = usize::from(u16::from_be_bytes([head[6], head[7]]));
+    if stored == 0 && matches!(head[4..6], [0x00, 0x70 | 0x71]) {
+        stored = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    }
     let mut raw = head.to_vec();
     raw.resize((8 + stored).min(at.size as usize), 0);
     file.read_exact(&mut raw[8..])?;

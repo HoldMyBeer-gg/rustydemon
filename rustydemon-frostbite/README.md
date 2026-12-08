@@ -1,7 +1,10 @@
 # rustydemon-frostbite
 
 Reads Frostbite 3 game data, as shipped by Dragon Age: Inquisition under
-`Data/`.
+`Data/`, with the game's patch under `Update/` laid over it. Of several
+patch folders the highest version is read, which is how a mod manager's
+merged patch takes effect. Extra content packs under `Update/` are not
+read yet.
 
 ```no_run
 use rustydemon_frostbite::Archive;
