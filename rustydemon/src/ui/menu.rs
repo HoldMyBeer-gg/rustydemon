@@ -216,7 +216,8 @@ pub fn draw_menu(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
                         app.expansion_dirty = true;
                     }
                     ui.separator();
-                    model_window_item(ui, &mut app.model_window_open);
+                    let wow = crate::ui::model_window::is_wow(app);
+                    model_window_item(ui, &mut app.model_window_open, wow);
                     ui.checkbox(&mut app.viewport3d_open, "3D Test Viewport");
                     let mut dys = app.dyslexia_friendly;
                     if ui.checkbox(&mut dys, "Dyslexia-friendly type").changed() {
@@ -298,9 +299,11 @@ fn collect_folder_paths(
     }
 }
 
-/// The View menu's item for the model window.
-fn model_window_item(ui: &mut egui::Ui, open: &mut bool) {
-    ui.checkbox(open, crate::ui::model_window::MENU);
+/// The View menu's item for the model window, named for what the window
+/// does in the open game.
+fn model_window_item(ui: &mut egui::Ui, open: &mut bool, wow: bool) {
+    use crate::ui::model_window::{MENU, MENU_PLAIN};
+    ui.checkbox(open, if wow { MENU } else { MENU_PLAIN });
 }
 
 #[cfg(test)]
@@ -330,10 +333,24 @@ mod a11y_tests {
     #[test]
     fn the_view_menu_opens_the_model_window() {
         let mut open = false;
-        let all = nodes(|ui| super::model_window_item(ui, &mut open));
+        let all = nodes(|ui| super::model_window_item(ui, &mut open, true));
         assert!(all.iter().any(
             |n| n.role() == Role::CheckBox && n.label() == Some(crate::ui::model_window::MENU)
         ));
+    }
+
+    /// Outside World of Warcraft the window has no characters to dress,
+    /// so the menu calls it what it is.
+    #[test]
+    fn another_games_menu_calls_it_the_model_window() {
+        let mut open = false;
+        let all = nodes(|ui| super::model_window_item(ui, &mut open, false));
+        let named = |name| {
+            all.iter()
+                .any(|n| n.role() == Role::CheckBox && n.label() == Some(name))
+        };
+        assert!(named(crate::ui::model_window::MENU_PLAIN));
+        assert!(!named(crate::ui::model_window::MENU));
     }
 
     fn edit_item_disabled(has_selection: bool, name: &str) -> bool {

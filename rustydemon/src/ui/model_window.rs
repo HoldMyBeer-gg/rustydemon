@@ -16,8 +16,10 @@ use crate::preview::{Mesh3dCpu, PreviewOutput};
 use crate::ui::theme::rd;
 
 pub const TITLE: &str = "Rusty Demon - Model";
-/// In the View menu.
+/// In the View menu, with World of Warcraft open.
 pub const MENU: &str = "Character Viewer";
+/// In the View menu of any other game, which has no characters to dress.
+pub const MENU_PLAIN: &str = "Model Window";
 /// On the button that opens the window.
 pub const OPEN: &str = "Open in window";
 /// In the preview pane, where the model would be.
@@ -209,6 +211,13 @@ fn body(
 /// How many sets the search box offers at once.
 const SUGGESTIONS: usize = 8;
 
+/// Whether the open game is the one with races and armour sets.
+pub fn is_wow(app: &CascExplorerApp) -> bool {
+    app.handler
+        .as_ref()
+        .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft)
+}
+
 /// Draw the window, if it is open.  Closing it clears the flag.
 pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
     if !app.model_window_open {
@@ -261,10 +270,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
             }
         }
     }
-    let wow = app
-        .handler
-        .as_ref()
-        .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft);
+    let wow = is_wow(app);
     let mut who = std::mem::take(&mut app.body_query);
     let mut typed = std::mem::take(&mut app.set_query);
     let wearing = app.worn_name.clone();
