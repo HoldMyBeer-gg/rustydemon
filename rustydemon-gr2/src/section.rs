@@ -103,6 +103,22 @@ pub struct PointerFixup {
 
 pub const POINTER_FIXUP_SIZE: usize = 12;
 
+/// The most a sector or its fixup table may decode to. The largest real
+/// model sectors are a few megabytes.
+const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
+
+/// `size` as a buffer length, unless it is past [`MAX_DECODED_BYTES`].
+fn decoded_len(what: &'static str, size: u64) -> Result<usize> {
+    if size > MAX_DECODED_BYTES {
+        return Err(GrannyError::TooLarge {
+            what,
+            size,
+            limit: MAX_DECODED_BYTES,
+        });
+    }
+    Ok(size as usize)
+}
+
 /// Load a single sector: decompress the payload and parse its fixup
 /// table.  The file bytes are borrowed for decompression but the
 /// decompressed output is owned by the returned [`Section`].
@@ -127,7 +143,8 @@ pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Se
         match info.compression_type {
             compression::NONE => compressed.to_vec(),
             compression::BITKNIT2 => {
-                crate::bitknit::decode_sector(compressed, info.decompressed_length as usize)?
+                let len = decoded_len("sector", u64::from(info.decompressed_length))?;
+                crate::bitknit::decode_sector(compressed, len)?
             }
             other => return Err(GrannyError::UnsupportedCompression(other)),
         }
@@ -147,7 +164,10 @@ pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Se
     let pointer_table = if info.fixup_size == 0 {
         Vec::new()
     } else if info.compression_type == compression::BITKNIT2 {
-        let fixup_bytes = info.fixup_size as usize * POINTER_FIXUP_SIZE;
+        let fixup_bytes = decoded_len(
+            "fixup table",
+            u64::from(info.fixup_size) * POINTER_FIXUP_SIZE as u64,
+        )?;
         let header_start = info.fixup_offset as usize;
         if header_start + 4 > file.len() {
             return Err(GrannyError::OutOfRange {
@@ -220,5 +240,42 @@ impl Section {
             .iter()
             .copied()
             .find(|p| p.src_offset as usize == src)
+    }
+}
+
+#[cfg(test)]
+mod size_limit_tests {
+    use super::*;
+
+    fn bitknit(decompressed_length: u32, fixup_size: u32) -> SectionInfo {
+        SectionInfo {
+            compression_type: compression::BITKNIT2,
+            data_offset: 0,
+            compressed_length: if decompressed_length == 0 { 0 } else { 4 },
+            decompressed_length,
+            alignment: 4,
+            oodle_stop_0: 0,
+            oodle_stop_1: 0,
+            fixup_offset: 0,
+            fixup_size,
+            marshall_offset: 0,
+            marshall_size: 0,
+        }
+    }
+
+    /// The sizes a sector states are what its buffers are made from, so
+    /// one no real model reaches is refused before anything is allocated.
+    #[test]
+    fn a_sector_that_states_an_absurd_size_is_refused() {
+        let file = [0u8; 16];
+        let err = load_section(&file, bitknit(u32::MAX, 0), Endian::Little).unwrap_err();
+        assert!(matches!(err, GrannyError::TooLarge { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_fixup_table_that_states_an_absurd_size_is_refused() {
+        let file = [0u8; 16];
+        let err = load_section(&file, bitknit(0, u32::MAX), Endian::Little).unwrap_err();
+        assert!(matches!(err, GrannyError::TooLarge { .. }), "{err}");
     }
 }
