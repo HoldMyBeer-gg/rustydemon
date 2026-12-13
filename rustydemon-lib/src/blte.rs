@@ -6,7 +6,7 @@ use md5::{Digest, Md5};
 use crate::{error::CascError, key_service, salsa20::Salsa20, types::Md5Hash};
 
 // Safety limits to prevent decompression bombs.
-const MAX_BLTE_BYTES: usize = 512 * 1024 * 1024; // 512 MiB
+pub(crate) const MAX_BLTE_BYTES: usize = 512 * 1024 * 1024; // 512 MiB
 
 pub(crate) const BLTE_MAGIC: u32 = 0x4554_4C42; // 'BLTE' LE
 
@@ -106,7 +106,7 @@ fn decode_inner(
         }
 
         let start = out.len();
-        match decode_block(block_data, idx, &mut out) {
+        match decode_block(block_data, idx, &mut out, MAX_BLTE_BYTES) {
             Ok(()) => {}
             // Only a block table records how many bytes the block decodes to.
             Err(CascError::MissingKey(key)) if has_header && missing.is_some() => {
@@ -210,9 +210,36 @@ fn parse_header(data: &[u8], header_size: usize) -> Result<Vec<BlockDesc>, CascE
     Ok(blocks)
 }
 
+/// Read `reader` to its end onto `out`, which may hold at most `limit`
+/// bytes when it is done.
+///
+/// For decompressors: what comes out is not bounded by what went in.
+pub(crate) fn read_within<R: Read>(
+    reader: R,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<()> {
+    // One byte more than there is room for tells a full stream from one
+    // that would have gone on.
+    let room = limit.saturating_sub(out.len()) as u64;
+    reader.take(room + 1).read_to_end(out)?;
+    if out.len() > limit {
+        out.truncate(limit);
+        return Err(std::io::Error::other(format!(
+            "more than {limit} bytes came out"
+        )));
+    }
+    Ok(())
+}
+
 // ── Block decoding ─────────────────────────────────────────────────────────────
 
-fn decode_block(data: &[u8], block_idx: usize, out: &mut Vec<u8>) -> Result<(), CascError> {
+fn decode_block(
+    data: &[u8],
+    block_idx: usize,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<(), CascError> {
     if data.is_empty() {
         return Err(CascError::Blte(format!("block {block_idx} is empty")));
     }
@@ -224,17 +251,14 @@ fn decode_block(data: &[u8], block_idx: usize, out: &mut Vec<u8>) -> Result<(), 
         }
         0x5A => {
             // 'Z': zlib/deflate compressed.
-            let mut dec = ZlibDecoder::new(&data[1..]);
-            let mut buf = Vec::new();
-            dec.read_to_end(&mut buf)
+            read_within(ZlibDecoder::new(&data[1..]), out, limit)
                 .map_err(|e| CascError::Blte(format!("block {block_idx} zlib error: {e}")))?;
-            out.extend_from_slice(&buf);
         }
         0x45 => {
             // 'E': encrypted; decrypt then recurse.
             let decrypted = decrypt_block(&data[1..], block_idx)?;
             if let Some(dec) = decrypted {
-                decode_block(&dec, block_idx, out)?;
+                decode_block(&dec, block_idx, out, limit)?;
             } else {
                 // Key unknown: emit zeros for the expected size.
                 // (Caller may handle this differently if desired.)
@@ -499,6 +523,51 @@ mod tests {
         out.push(b'Z');
         out.extend_from_slice(&compressed);
         out
+    }
+
+    fn zlib(payload: &[u8]) -> Vec<u8> {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(payload).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// A few bytes of deflate can state any number of bytes out, so the
+    /// reader stops at the limit, not at the end of the stream.
+    #[test]
+    fn reading_past_the_limit_is_an_error_and_stops_there() {
+        let packed = zlib(&vec![0u8; 1_000_000]);
+        let mut out = Vec::new();
+        let read = read_within(ZlibDecoder::new(&packed[..]), &mut out, 1000);
+        assert!(read.is_err());
+        assert!(out.len() <= 1001, "{} bytes were read", out.len());
+    }
+
+    #[test]
+    fn what_is_already_out_counts_towards_the_limit() {
+        let packed = zlib(&[7u8; 600]);
+        let mut out = vec![1u8; 600];
+        assert!(read_within(ZlibDecoder::new(&packed[..]), &mut out, 1000).is_err());
+
+        let mut out = vec![1u8; 400];
+        read_within(ZlibDecoder::new(&packed[..]), &mut out, 1000).unwrap();
+        assert_eq!(out.len(), 1000);
+        assert_eq!(&out[400..], &[7u8; 600]);
+    }
+
+    #[test]
+    fn a_zlib_block_that_inflates_past_the_limit_is_an_error() {
+        let mut block = vec![b'Z'];
+        block.extend(zlib(&vec![0u8; 1_000_000]));
+        let mut out = Vec::new();
+        assert!(decode_block(&block, 0, &mut out, 1000).is_err());
+        assert!(out.len() <= 1001, "{} bytes were inflated", out.len());
+
+        let mut out = Vec::new();
+        decode_block(&block, 0, &mut out, 1_000_000).unwrap();
+        assert_eq!(out.len(), 1_000_000);
     }
 
     #[test]

@@ -46,6 +46,14 @@ pub enum GrannyError {
     /// A string element's UTF-8 didn't validate.
     #[error("invalid utf-8 in string element")]
     BadUtf8,
+
+    /// A sector stated a decoded size past what is accepted.
+    #[error("{what} states {size} bytes, over the limit of {limit}")]
+    TooLarge {
+        what: &'static str,
+        size: u64,
+        limit: u64,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, GrannyError>;

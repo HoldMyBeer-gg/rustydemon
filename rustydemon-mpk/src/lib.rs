@@ -122,6 +122,7 @@ pub fn decode_payload(stored: &[u8]) -> Result<Vec<u8>, MpkError> {
     if let Some(inner) = stored.strip_prefix(MAGIC_CCCC) {
         if inner.len() >= 8 && inner.starts_with(MAGIC_ZZZ4) {
             let size = u32::from_le_bytes(inner[4..8].try_into().expect("4 bytes")) as usize;
+            reachable(size, inner.len() - 8)?;
             return lz4_block_until(&inner[8..], size);
         }
     }
@@ -129,6 +130,7 @@ pub fn decode_payload(stored: &[u8]) -> Result<Vec<u8>, MpkError> {
         return Ok(stored.to_vec());
     }
     let size = u32::from_le_bytes(stored[4..8].try_into().expect("4 bytes")) as usize;
+    reachable(size, stored.len() - 8)?;
     let out = lz4_flex::block::decompress(&stored[8..], size)
         .map_err(|e| MpkError::Decompress(e.to_string()))?;
     if out.len() != size {
@@ -138,6 +140,20 @@ pub fn decode_payload(stored: &[u8]) -> Result<Vec<u8>, MpkError> {
         )));
     }
     Ok(out)
+}
+
+/// LZ4 turns one byte into 255 at most.
+const LZ4_MAX_GROWTH: usize = 255;
+
+/// Refuse a stated size that `packed` bytes of LZ4 could never decode to.
+/// The size is what the output buffer is made from.
+fn reachable(size: usize, packed: usize) -> Result<(), MpkError> {
+    if size > packed.saturating_mul(LZ4_MAX_GROWTH) {
+        return Err(MpkError::Decompress(format!(
+            "{packed} bytes cannot hold the {size} stated"
+        )));
+    }
+    Ok(())
 }
 
 /// Decode an LZ4 block until `size` bytes are out, ignoring anything after.
@@ -181,6 +197,8 @@ fn lz4_block_until(src: &[u8], size: usize) -> Result<Vec<u8>, MpkError> {
             return Err(MpkError::Decompress(format!("bad LZ4 offset {offset}")));
         }
         let start = out.len() - offset;
+        // No further than the stated size: the rest would be cut off.
+        let len = len.min(size - out.len());
         for k in 0..len {
             out.push(out[start + k]);
         }

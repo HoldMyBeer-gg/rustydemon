@@ -280,9 +280,9 @@ impl StaticContainer {
             // whole thing through the decoder; it stops at the end marker
             // so we don't need the compressed size up front.
             [0x78, _] => {
-                let mut dec = ZlibDecoder::new(BufReader::new(&mut file));
+                let dec = ZlibDecoder::new(BufReader::new(&mut file));
                 let mut out = Vec::new();
-                dec.read_to_end(&mut out)
+                blte::read_within(dec, &mut out, blte::MAX_BLTE_BYTES)
                     .map_err(|e| CascError::Blte(format!("static zlib decode: {e}")))?;
                 Ok(out)
             }
@@ -316,13 +316,17 @@ impl StaticContainer {
 /// Decode a loose-file blob using the same format autodetection as
 /// [`StaticContainer::open_by_ekey`].
 fn decode_blob(buf: &[u8], ekey: &Md5Hash) -> Result<Vec<u8>, CascError> {
+    decode_blob_within(buf, ekey, blte::MAX_BLTE_BYTES)
+}
+
+/// [`decode_blob`], refusing a zlib blob that inflates past `limit` bytes.
+fn decode_blob_within(buf: &[u8], ekey: &Md5Hash, limit: usize) -> Result<Vec<u8>, CascError> {
     if buf.len() >= 2 {
         match &buf[..2] {
             b"BL" => return blte::decode(buf, ekey, false),
             &[0x78, _] => {
-                let mut dec = ZlibDecoder::new(buf);
                 let mut out = Vec::new();
-                dec.read_to_end(&mut out)
+                blte::read_within(ZlibDecoder::new(buf), &mut out, limit)
                     .map_err(|e| CascError::Blte(format!("static zlib decode: {e}")))?;
                 return Ok(out);
             }
@@ -486,5 +490,25 @@ mod tests {
         let got = d2r(&dir).open_by_ekey(&ekey("00000000000000001300110000000005"));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(got.unwrap(), b"deckard cain");
+    }
+}
+
+#[cfg(test)]
+mod inflate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_zlib_blob_that_inflates_past_the_limit_is_an_error() {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&vec![0u8; 1_000_000]).unwrap();
+        let blob = z.finish().unwrap();
+        let ekey = Md5Hash::default();
+
+        assert!(decode_blob_within(&blob, &ekey, 1000).is_err());
+        assert_eq!(
+            decode_blob_within(&blob, &ekey, 1_000_000).unwrap().len(),
+            1_000_000
+        );
     }
 }
