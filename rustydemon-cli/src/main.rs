@@ -283,14 +283,11 @@ fn run_export(args: &ExportArgs) -> Result<()> {
     let t_export = Instant::now();
 
     matches.par_iter().for_each(|file| {
-        let dst = if args.flat {
-            args.output.join(
-                Path::new(&file.full_path)
-                    .file_name()
-                    .unwrap_or_else(|| std::ffi::OsStr::new("unknown.bin")),
-            )
-        } else {
-            args.output.join(&file.full_path)
+        let Some(dst) = destination(&args.output, &file.full_path, args.flat) else {
+            errors.fetch_add(1, Ordering::Relaxed);
+            eprintln!("no safe path for {:?}", file.full_path);
+            pb.inc(1);
+            return;
         };
 
         if !args.overwrite && dst.exists() {
@@ -467,5 +464,59 @@ fn game_display_name(game_type: GameType, fallback_product: &str) -> String {
         GameType::Overwatch => "OW2".into(),
         GameType::Anbs => "Diablo Immortal".into(),
         _ => fallback_product.to_uppercase(),
+    }
+}
+
+/// Where an archive's file is written: below `output`, whatever its name
+/// says. `None` when the name leaves nothing to write to.
+fn destination(output: &Path, full_path: &str, flat: bool) -> Option<PathBuf> {
+    let inside = rustydemon_lib::export_path(full_path)?;
+    if flat {
+        Some(output.join(inside.file_name()?))
+    } else {
+        Some(output.join(inside))
+    }
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::destination;
+    use std::path::Path;
+
+    #[test]
+    fn a_hostile_name_is_written_below_the_output_folder() {
+        let out = Path::new("/out");
+        for flat in [false, true] {
+            for name in [
+                "../../.bashrc",
+                "/home/deck/.bashrc",
+                "a/../../../b",
+                "..\\..\\x.txt",
+                "C:\\Users\\x\\y.txt",
+            ] {
+                let dst = destination(out, name, flat).expect(name);
+                assert!(dst.starts_with(out), "{name:?} flat={flat} gave {dst:?}");
+                assert!(
+                    dst.components()
+                        .all(|c| !matches!(c, std::path::Component::ParentDir)),
+                    "{name:?} flat={flat} gave {dst:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folders_are_kept_unless_flat() {
+        let out = Path::new("/out");
+        assert_eq!(
+            destination(out, "world/maps/a.wdt", false),
+            Some(out.join("world").join("maps").join("a.wdt"))
+        );
+        assert_eq!(
+            destination(out, "world\\maps\\a.wdt", true),
+            Some(out.join("a.wdt"))
+        );
+        assert_eq!(destination(out, "..", false), None);
+        assert_eq!(destination(out, "..", true), None);
     }
 }
