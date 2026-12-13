@@ -1003,7 +1003,10 @@ fn run_export(
             break;
         }
 
-        let out_path = dest.join(&item.filename);
+        let Some(out_path) = export_destination(dest, &item.filename) else {
+            fail += 1;
+            continue;
+        };
         if let Some(parent) = out_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -1032,7 +1035,12 @@ fn run_export(
     (ok, fail, converted)
 }
 
-/// Read a file from CASC archives and write it to disk.
+/// Where an archive's file is written: below `dest`, whatever its name
+/// says. `None` when the name leaves nothing to write to.
+fn export_destination(dest: &std::path::Path, filename: &str) -> Option<std::path::PathBuf> {
+    Some(dest.join(rustydemon_lib::export_path(filename)?))
+}
+
 /// Read a file from the archive, write it to disk, and hand back its bytes.
 fn read_and_write_export(
     prepared: &PreparedLoad,
@@ -1114,5 +1122,30 @@ mod window_name_tests {
     #[test]
     fn title_names_casc_and_mpk() {
         assert_eq!(APP_TITLE, "Rusty Demon - CASC & MPK Explorer");
+    }
+}
+
+#[cfg(test)]
+mod export_destination_tests {
+    use super::export_destination;
+    use std::path::{Component, Path};
+
+    #[test]
+    fn a_hostile_name_is_written_below_the_chosen_folder() {
+        let dest = Path::new("/chosen");
+        for name in [
+            "../../../.config/autostart/x.desktop",
+            "/home/deck/.bashrc",
+            "a/../../../b",
+            "C:/Users/x/y.txt",
+        ] {
+            let out = export_destination(dest, name).expect(name);
+            assert!(out.starts_with(dest), "{name:?} gave {out:?}");
+            assert!(
+                out.components().all(|c| !matches!(c, Component::ParentDir)),
+                "{name:?} gave {out:?}"
+            );
+        }
+        assert_eq!(export_destination(dest, "../.."), None);
     }
 }
