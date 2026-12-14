@@ -565,17 +565,18 @@ impl TNameIndexStruct {
     /// Check that the search mask matches the fragment at `frag_offs`, advancing char_index.
     fn check_name_fragment(&self, mask: &[u8], char_index: &mut usize, frag_offs: i32) -> bool {
         if self.fragment_ends.total_item_count == 0 {
+            // Where the fragment would begin if the name began with it. This
+            // can sit before the table, so every step from it wraps back.
             let start_pos = (frag_offs as usize).wrapping_sub(*char_index);
             while *char_index < mask.len() {
-                let idx = start_pos + *char_index;
+                let idx = start_pos.wrapping_add(*char_index);
                 if idx >= self.name_fragments.len() || self.name_fragments[idx] != mask[*char_index]
                 {
                     return false;
                 }
                 *char_index += 1;
-                if start_pos + *char_index < self.name_fragments.len()
-                    && self.name_fragments[start_pos + *char_index] == 0
-                {
+                let next = start_pos.wrapping_add(*char_index);
+                if next < self.name_fragments.len() && self.name_fragments[next] == 0 {
                     return true;
                 }
             }
@@ -608,18 +609,19 @@ impl TNameIndexStruct {
         frag_offs: i32,
     ) -> bool {
         if self.fragment_ends.total_item_count == 0 {
+            // Where the fragment would begin if the name began with it. This
+            // can sit before the table, so every step from it wraps back.
             let start_pos = (frag_offs as usize).wrapping_sub(*char_index);
             while *char_index < mask.len() {
-                let idx = start_pos + *char_index;
+                let idx = start_pos.wrapping_add(*char_index);
                 if idx >= self.name_fragments.len() || self.name_fragments[idx] != mask[*char_index]
                 {
                     return false;
                 }
                 result.push(self.name_fragments[idx]);
                 *char_index += 1;
-                if start_pos + *char_index < self.name_fragments.len()
-                    && self.name_fragments[start_pos + *char_index] == 0
-                {
+                let next = start_pos.wrapping_add(*char_index);
+                if next < self.name_fragments.len() && self.name_fragments[next] == 0 {
                     return true;
                 }
             }
@@ -1609,6 +1611,52 @@ fn locale_from_code(code: &str) -> Option<LocaleFlags> {
         "itit" => Some(LocaleFlags::IT_IT),
         "ptpt" => Some(LocaleFlags::PT_PT),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod fragment_offset_tests {
+    use super::*;
+
+    /// Fragments with no end markers: each one ends at a NUL.
+    fn fragments(bytes: &[u8]) -> TNameIndexStruct {
+        TNameIndexStruct {
+            name_fragments: bytes.to_vec(),
+            fragment_ends: TSparseArray {
+                item_bits: Vec::new(),
+                total_item_count: 0,
+                valid_item_count: 0,
+                base_values: Vec::new(),
+                array_dwords_38: Vec::new(),
+                array_dwords_50: Vec::new(),
+            },
+        }
+    }
+
+    /// A fragment that sits nearer the start of the table than the search
+    /// is into the name. StarCraft II's root does this on every open.
+    #[test]
+    fn a_fragment_before_the_search_position_is_matched() {
+        let index = fragments(b"abc\0");
+        let mut at = 2;
+        assert!(index.check_name_fragment(b"xxabc", &mut at, 0));
+        assert_eq!(at, 5);
+    }
+
+    #[test]
+    fn a_fragment_before_the_search_position_is_matched_and_copied() {
+        let index = fragments(b"abc\0");
+        let (mut at, mut copied) = (2, Vec::new());
+        assert!(index.check_and_copy_name_fragment(b"xxabc", &mut at, &mut copied, 0));
+        assert_eq!(at, 5);
+        assert_eq!(copied, b"abc");
+    }
+
+    #[test]
+    fn a_fragment_that_differs_is_not_matched() {
+        let index = fragments(b"abd\0");
+        let mut at = 2;
+        assert!(!index.check_name_fragment(b"xxabc", &mut at, 0));
     }
 }
 
