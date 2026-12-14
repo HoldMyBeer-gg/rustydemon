@@ -25,6 +25,8 @@ use super::RootHandler;
 // ── Constants ────────────────────────────────────────────────────────────────
 
 const MNDX_SIGNATURE: u32 = 0x5844_4E4D; // 'MNDX'
+/// Bytes one root entry takes in the file: flags, content key, size.
+const MNDX_ENTRY_BYTES: u64 = 4 + 16 + 4;
 const MAR_SIGNATURE: u32 = 0x0052_414D; // 'MAR\0'
 
 /// Find the position of the `rank`-th set bit in an 8-bit value.
@@ -1342,8 +1344,17 @@ impl MndxRootHandler {
         let mar_info_count = read_i32(&mut r)? as usize;
         let mar_info_size = read_i32(&mut r)? as u64;
         let mndx_entries_offset = read_i32(&mut r)? as u64;
-        let mndx_entries_total = read_i32(&mut r)? as usize;
-        let mndx_entries_valid = read_i32(&mut r)? as usize;
+        // Both counts size a table, so neither is taken on the file's word.
+        let entries_left = (data.len() as u64).saturating_sub(mndx_entries_offset);
+        let mndx_entries_total = crate::bounds::stated_count(
+            i64::from(read_i32(&mut r)?),
+            entries_left,
+            MNDX_ENTRY_BYTES,
+            "MNDX entries",
+        )?;
+        let mndx_entries_valid = usize::try_from(read_i32(&mut r)?)
+            .map_err(|_| CascError::InvalidData("MNDX valid entry count is negative".into()))?
+            .min(mndx_entries_total.saturating_add(1));
         let _mndx_entry_size = read_i32(&mut r)?;
 
         if mar_info_count > 3 {

@@ -190,6 +190,7 @@ impl CoreToc {
     pub fn parse(data: &[u8]) -> Result<Self, CascError> {
         let mut cursor = Cursor::new(data);
         let mut entries = HashMap::new();
+        let mut name_bytes = 0usize;
 
         // Check for magic header (newer versions).
         let mut buf4 = [0u8; 4];
@@ -256,11 +257,17 @@ impl CoreToc {
 
             let (group_name, ext) = sno_group_info(i as i32).unwrap_or(("Unknown", ""));
             let base_offset = entry_offsets[i] as u64 + header_size as u64;
+            let count = crate::bounds::stated_count(
+                i64::from(count),
+                (data.len() as u64).saturating_sub(base_offset),
+                12,
+                "CoreTOC group",
+            )?;
 
             cursor.seek(SeekFrom::Start(base_offset))?;
 
             // Read all fixed-size records: (group: i32, snoId: i32, nameOffset: i32) × count.
-            let mut records = Vec::with_capacity(count as usize);
+            let mut records = Vec::with_capacity(count);
             for _ in 0..count {
                 let mut rec = [0u8; 12];
                 cursor.read_exact(&mut rec)?;
@@ -276,6 +283,14 @@ impl CoreToc {
             for (sno_group, sno_id, name_offset) in records {
                 cursor.seek(SeekFrom::Start(names_base + name_offset as u64))?;
                 let name = read_cstring(&mut cursor)?;
+                // Records may share a name. Copies that add up to more
+                // than the file is long are not something a real table has.
+                name_bytes += name.len();
+                if name_bytes > data.len() {
+                    return Err(CascError::InvalidData(
+                        "CoreTOC names are longer than the file".into(),
+                    ));
+                }
 
                 let (gn, ex) = sno_group_info(sno_group).unwrap_or((group_name, ext));
 
@@ -312,4 +327,45 @@ fn read_cstring(cursor: &mut Cursor<&[u8]>) -> Result<String, CascError> {
         bytes.push(b[0]);
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod core_toc_hostile_tests {
+    use super::CoreToc;
+
+    /// One group of `count` records, then `tail`.
+    fn toc(count: i32, records: i32, tail: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend(1i32.to_le_bytes()); // groups
+        data.extend(count.to_le_bytes());
+        data.extend(0i32.to_le_bytes()); // offset
+        data.extend(0i32.to_le_bytes()); // unknown count
+        data.extend(0i32.to_le_bytes()); // unk1
+        for sno in 0..records {
+            data.extend(1i32.to_le_bytes());
+            data.extend(sno.to_le_bytes());
+            data.extend(0i32.to_le_bytes()); // every name at offset 0
+        }
+        data.extend(tail);
+        data
+    }
+
+    #[test]
+    fn a_count_the_file_cannot_hold_is_an_error() {
+        assert!(CoreToc::parse(&toc(i32::MAX, 0, &[])).is_err());
+    }
+
+    #[test]
+    fn names_that_add_up_to_more_than_the_file_are_an_error() {
+        let mut name = vec![b'a'; 64 * 1024];
+        name.push(0);
+        assert!(CoreToc::parse(&toc(2000, 2000, &name)).is_err());
+    }
+
+    #[test]
+    fn an_honest_table_is_read() {
+        let got = CoreToc::parse(&toc(2, 2, b"shared\0")).unwrap();
+        assert_eq!(got.entries.len(), 2);
+        assert_eq!(got.entries[&1].name, "shared");
+    }
 }

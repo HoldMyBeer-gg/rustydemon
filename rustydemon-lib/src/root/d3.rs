@@ -118,6 +118,7 @@ pub fn parse_core_toc(data: &[u8]) -> Result<CoreToc, CascError> {
     }
     let word = |i: usize| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().expect("4 bytes"));
     let mut toc = HashMap::new();
+    let mut name_bytes = 0usize;
     for g in 0..TOC_GROUPS {
         let count = word(g) as usize;
         let block = TOC_HEADER + word(TOC_GROUPS + g) as usize;
@@ -130,7 +131,14 @@ pub fn parse_core_toc(data: &[u8]) -> Result<CoreToc, CascError> {
             let (group, sno, offset) = (field(0), field(4), field(8) as usize);
             let mut r = Reader::new(data);
             r.pos = names + offset;
-            toc.insert(sno, (group, r.cstr()?));
+            let name = r.cstr()?;
+            // Entries may share a name. Copies that add up to more than
+            // the file is long are not something a real table has.
+            name_bytes += name.len();
+            if name_bytes > data.len() {
+                return Err(bad("CoreTOC.dat names are longer than the file"));
+            }
+            toc.insert(sno, (group, name));
         }
     }
     Ok(toc)
@@ -397,5 +405,28 @@ impl<'a> Reader<'a> {
         let s = String::from_utf8_lossy(&rest[..len]).into_owned();
         self.pos += len + 1;
         Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod shared_name_tests {
+    use super::*;
+
+    /// Entries may all point at one long name. Copying it once each would
+    /// take far more memory than the file is long.
+    #[test]
+    fn names_that_add_up_to_more_than_the_file_are_an_error() {
+        let count = 2000u32;
+        let mut data = vec![0u8; TOC_HEADER];
+        data[..4].copy_from_slice(&count.to_le_bytes());
+        for sno in 0..count {
+            data.extend(0u32.to_le_bytes());
+            data.extend(sno.to_le_bytes());
+            data.extend(0u32.to_le_bytes()); // every name at offset 0
+        }
+        data.extend(vec![b'a'; 64 * 1024]);
+        data.push(0);
+
+        assert!(parse_core_toc(&data).is_err());
     }
 }
