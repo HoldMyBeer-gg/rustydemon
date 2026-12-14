@@ -361,6 +361,13 @@ fn extract_bits(value: u64, start: u8, count: u8) -> u64 {
 /// then the entire blob (header + block payloads) is read into a `Vec<u8>` so
 /// it can be handed to [`crate::blte::decode`].
 fn read_blte_stream(file: &mut fs::File) -> Result<Vec<u8>, CascError> {
+    // Every size below comes from the stream itself, so each is held
+    // against what is left of the file before memory is set aside for it.
+    let left = file
+        .metadata()?
+        .len()
+        .saturating_sub(file.stream_position()?);
+
     // First 8 bytes: magic + header-size.
     let mut head = [0u8; 8];
     file.read_exact(&mut head)?;
@@ -381,6 +388,12 @@ fn read_blte_stream(file: &mut fs::File) -> Result<Vec<u8>, CascError> {
     if header_size < 12 {
         return Err(CascError::Blte(format!(
             "static container: BLTE header size {header_size} too small"
+        )));
+    }
+
+    if header_size as u64 > left {
+        return Err(CascError::Blte(format!(
+            "static container: BLTE header of {header_size} bytes in {left} bytes of file"
         )));
     }
 
@@ -415,6 +428,12 @@ fn read_blte_stream(file: &mut fs::File) -> Result<Vec<u8>, CascError> {
     }
 
     let header_len = buf.len();
+    if (total_payload as u64) > left - header_len as u64 {
+        return Err(CascError::Blte(format!(
+            "static container: BLTE blocks of {total_payload} bytes in {} bytes of file",
+            left - header_len as u64
+        )));
+    }
     buf.resize(header_len + total_payload, 0);
     file.read_exact(&mut buf[header_len..])?;
 
@@ -510,5 +529,54 @@ mod inflate_limit_tests {
             decode_blob_within(&blob, &ekey, 1_000_000).unwrap().len(),
             1_000_000
         );
+    }
+}
+
+#[cfg(test)]
+mod blte_stream_tests {
+    use super::*;
+
+    fn stream(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CascError> {
+        let path =
+            std::env::temp_dir().join(format!("rd-blte-stream-{name}-{}", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        let got = read_blte_stream(&mut fs::File::open(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+        got
+    }
+
+    fn header(blocks: &[u32]) -> Vec<u8> {
+        let mut h = b"BLTE".to_vec();
+        h.extend((12 + blocks.len() as u32 * 24).to_be_bytes());
+        h.push(0x0F);
+        h.extend(&(blocks.len() as u32).to_be_bytes()[1..]);
+        for comp in blocks {
+            h.extend(comp.to_be_bytes());
+            h.extend([0u8; 20]);
+        }
+        h
+    }
+
+    #[test]
+    fn blocks_larger_than_the_file_are_refused_before_they_are_read() {
+        let got = stream("blocks", &header(&[0x1000_0000, 0x1000_0000]));
+        assert!(matches!(got, Err(CascError::Blte(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_header_larger_than_the_file_is_refused_before_it_is_read() {
+        let mut bytes = b"BLTE".to_vec();
+        bytes.extend(0x7FFF_FFFFu32.to_be_bytes());
+        let got = stream("header", &bytes);
+        assert!(matches!(got, Err(CascError::Blte(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_stream_that_fits_is_read_whole() {
+        let mut bytes = header(&[3]);
+        bytes.extend(b"abc");
+        let len = bytes.len();
+        bytes.extend(b"the next blob");
+        assert_eq!(stream("fits", &bytes).unwrap().len(), len);
     }
 }
