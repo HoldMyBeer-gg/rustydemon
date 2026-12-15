@@ -135,7 +135,10 @@ fn draw_folder_contents(
             let row = draw_file_row(ui, rows, id, name, "(folder)", "📁", false);
             if row.resp.clicked() {
                 app.browsed_folder = Some(child_path);
-                rows.go_next(Goal::First);
+                // A click only shows the folder; Enter also starts on its
+                // first file.
+                let by_key = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                rows.go_next(if by_key { Goal::Open } else { Goal::First });
             }
         }
 

@@ -106,7 +106,7 @@ fn draw_panels(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
                     // Enter goes into the folder; a click or Space shows it
                     // and leaves the keyboard in the tree.
                     if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        keynav::enter(ctx, keynav::Column::Files, keynav::Goal::First);
+                        keynav::enter(ctx, keynav::Column::Files, keynav::Goal::Open);
                     }
                 }
                 None => {}

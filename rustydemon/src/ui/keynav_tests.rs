@@ -213,6 +213,36 @@ fn enter_and_backspace_go_down_and_up_in_the_middle_column() {
 }
 
 #[test]
+fn opening_a_folder_previews_the_file_it_lands_on() {
+    let mut w = Window::new("landing");
+    w.press(&[Down, Down, Key::Enter]);
+    assert_eq!((w.at().as_str(), w.marked()), ("files: sub", vec![]));
+    w.press(&[Key::Enter]);
+    // The test archive holds no data to preview, so see what was picked.
+    assert_eq!((w.at().as_str(), w.marked()), ("files: deep.txt", vec![1]));
+}
+
+#[test]
+fn clicking_a_folder_previews_nothing() {
+    let mut w = Window::new("click-folder");
+    w.press(&[Down, Down, Key::Enter]);
+    w.click("sub");
+    assert_eq!(w.app.browsed_folder.as_deref(), Some("art/sub"));
+    assert_eq!((w.at().as_str(), w.marked()), ("files: deep.txt", vec![]));
+}
+
+/// Going to the tree and back must not undo a marked set of files.
+#[test]
+fn crossing_back_keeps_the_marked_files() {
+    let mut w = Window::new("keep-marks");
+    w.press(&[Down, Down, Key::Enter, Down]);
+    w.app.multi_selected.insert(3);
+    w.press(&[Left, Down, Down, Right]);
+    assert_eq!(w.at(), "files: a.txt");
+    assert_eq!(w.marked(), [2, 3]);
+}
+
+#[test]
 fn left_and_right_cross_between_the_columns() {
     let mut w = Window::new("cross");
     w.press(&[Down, Down, Key::Enter, Down, Left]);

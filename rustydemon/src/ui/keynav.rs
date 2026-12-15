@@ -42,6 +42,8 @@ impl Column {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Goal {
     First,
+    /// The first row, as if the arrows had landed on it.
+    Open,
     /// This row, or the first when there is no such row.
     Row(Id),
 }
@@ -273,7 +275,7 @@ impl Rows {
     /// Call before drawing the row `id`.
     pub fn place(&mut self, ctx: &Context, id: Id) -> Placed {
         let is_goal = match self.state.goal {
-            Some(Goal::First) => self.state.rows.is_empty(),
+            Some(Goal::First | Goal::Open) => self.state.rows.is_empty(),
             Some(Goal::Row(goal)) => goal == id,
             None => false,
         };
@@ -281,12 +283,13 @@ impl Rows {
         // of a screen reader asking to focus one.
         let asked =
             ctx.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Focus));
+        let opened = is_goal && self.state.goal == Some(Goal::Open);
         if is_goal || asked {
             self.state.goal = None;
             ctx.memory_mut(|m| m.request_focus(id));
         }
         let focused = ctx.memory(|m| m.has_focus(id));
-        let arrived = self.state.owed == Some(id) && (self.settled || !self.key_held);
+        let arrived = opened || (self.state.owed == Some(id) && (self.settled || !self.key_held));
         if arrived {
             self.state.owed = None;
         }
