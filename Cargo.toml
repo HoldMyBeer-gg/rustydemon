@@ -3,6 +3,7 @@ members = [
     "rustydemon-blp2",
     "rustydemon-gr2",
     "rustydemon-lib",
+    "rustydemon-mdx",
     "rustydemon-messiah",
     "rustydemon-mpk",
     "rustydemon",
