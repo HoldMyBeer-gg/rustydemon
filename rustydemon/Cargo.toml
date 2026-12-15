@@ -49,7 +49,7 @@ rfd         = "0.15"
 image       = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 texture2ddecoder = "0.1"
 
-# Audio playback for .wav/.mp3/.ogg in the preview panel.
+# Audio playback for .wav/.mp3/.ogg/.flac in the preview panel.
 #
 # rodio -> cpal, which uses WASAPI on Windows, CoreAudio on macOS,
 # and ALSA on Linux.  The Linux path needs `pkg-config` + the
@@ -59,10 +59,10 @@ texture2ddecoder = "0.1"
 # and a build without it compiles a stub that says playback is not
 # built in.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-rodio = { version = "0.19", default-features = false, features = ["mp3", "vorbis", "wav"] }
+rodio = { version = "0.19", default-features = false, features = ["flac", "mp3", "vorbis", "wav"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rodio = { version = "0.19", default-features = false, features = ["mp3", "vorbis", "wav"], optional = true }
+rodio = { version = "0.19", default-features = false, features = ["flac", "mp3", "vorbis", "wav"], optional = true }
 
 # Embeds the icon in the Windows executable (see build.rs).
 [target.'cfg(windows)'.build-dependencies]
