@@ -24,6 +24,8 @@ use crate::error::{GrannyError, Result};
 use crate::header::{read_f32, read_i32, read_u32, read_usize, Endian};
 use crate::reference::Reference;
 use crate::section::{PointerFixup, Section};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A named node in the parsed Granny tree.
 #[derive(Debug, Clone)]
@@ -186,6 +188,7 @@ pub fn parse_elements(
         endian,
         bits_64,
         depth: 0,
+        layouts: HashMap::new(),
     };
     let mut data_cursor = data_offset as usize;
     let mut out = Vec::new();
@@ -204,9 +207,50 @@ struct Ctx<'a> {
     endian: Endian,
     bits_64: bool,
     depth: u32,
+    /// Field lists already read, by type sector and offset. Every vertex
+    /// of a mesh has the same one, and a mesh can have tens of thousands.
+    layouts: HashMap<(u32, usize), Rc<[Field]>>,
+}
+
+/// One named field of a struct.
+struct Field {
+    name: String,
+    info: TypeInfo,
 }
 
 impl<'a> Ctx<'a> {
+    /// The fields of the struct described at `type_offset`.
+    fn layout(&mut self, type_sector_id: u32, type_offset: usize) -> Result<Rc<[Field]>> {
+        if let Some(known) = self.layouts.get(&(type_sector_id, type_offset)) {
+            return Ok(Rc::clone(known));
+        }
+        let type_sec =
+            self.sections
+                .get(type_sector_id as usize)
+                .ok_or(GrannyError::BadSectorRef {
+                    sector: type_sector_id,
+                    count: self.sections.len(),
+                })?;
+        let mut fields = Vec::new();
+        let mut type_cursor = type_offset;
+        loop {
+            let info = parse_type_info(type_sec, type_cursor, self.endian, self.bits_64)?;
+            if info.type_id == 0 || info.type_id > 22 {
+                break;
+            }
+            let name = match info.name_ptr {
+                Some(ptr) => read_string_at(self.sections, ptr.dst_sector, ptr.dst_offset)?,
+                None => String::new(),
+            };
+            fields.push(Field { name, info });
+            type_cursor += type_info_stride(self.bits_64);
+        }
+        let fields: Rc<[Field]> = fields.into();
+        self.layouts
+            .insert((type_sector_id, type_offset), Rc::clone(&fields));
+        Ok(fields)
+    }
+
     fn walk_tree(
         &mut self,
         data_sector_id: u32,
@@ -223,53 +267,23 @@ impl<'a> Ctx<'a> {
         }
         self.depth += 1;
 
-        let type_sec =
-            self.sections
-                .get(type_sector_id as usize)
-                .ok_or(GrannyError::BadSectorRef {
-                    sector: type_sector_id,
-                    count: self.sections.len(),
-                })?;
-        let stride = type_info_stride(self.bits_64);
-        let mut type_cursor = type_offset;
-        loop {
-            let info = parse_type_info(type_sec, type_cursor, self.endian, self.bits_64)?;
-            if info.type_id == 0 || info.type_id > 22 {
-                break;
-            }
-
-            let name = if let Some(ptr) = info.name_ptr {
-                read_string_at(self.sections, ptr.dst_sector, ptr.dst_offset)?
-            } else {
-                String::new()
-            };
-
+        let fields = self.layout(type_sector_id, type_offset)?;
+        out.reserve_exact(fields.len());
+        for Field { name, info } in fields.iter() {
             let value = if info.array_size > 0 {
                 // Fixed-size array of N entries of this type.
                 let mut entries = Vec::with_capacity(info.array_size as usize);
                 for _ in 0..info.array_size {
-                    entries.push(self.read_value(
-                        data_sector_id,
-                        type_sector_id,
-                        data_cursor,
-                        type_cursor,
-                        &info,
-                    )?);
+                    entries.push(self.read_value(data_sector_id, data_cursor, info)?);
                 }
                 ElementValue::Array(entries)
             } else {
-                self.read_value(
-                    data_sector_id,
-                    type_sector_id,
-                    data_cursor,
-                    type_cursor,
-                    &info,
-                )?
+                self.read_value(data_sector_id, data_cursor, info)?
             };
-
-            out.push(Element { name, value });
-
-            type_cursor += stride;
+            out.push(Element {
+                name: name.clone(),
+                value,
+            });
         }
 
         self.depth -= 1;
@@ -279,9 +293,7 @@ impl<'a> Ctx<'a> {
     fn read_value(
         &mut self,
         data_sector_id: u32,
-        type_sector_id: u32,
         data_cursor: &mut usize,
-        type_cursor: usize,
         info: &TypeInfo,
     ) -> Result<ElementValue> {
         let data_sec =
@@ -291,8 +303,6 @@ impl<'a> Ctx<'a> {
                     sector: data_sector_id,
                     count: self.sections.len(),
                 })?;
-        let _ = type_sector_id; // kept for parallelism with opengr2
-        let _ = type_cursor;
         let endian = self.endian;
         let bits_64 = self.bits_64;
         let ptr_size = if bits_64 { 8usize } else { 4 };

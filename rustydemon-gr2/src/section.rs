@@ -85,6 +85,7 @@ pub fn parse_section_info(data: &[u8], off: usize, endian: Endian) -> Result<(Se
 pub struct Section {
     pub info: SectionInfo,
     pub data: Vec<u8>,
+    /// Sorted by `src_offset`.
     pub pointer_table: Vec<PointerFixup>,
 }
 
@@ -161,7 +162,7 @@ pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Se
     // which decompresses to exactly `fixup_size * 12` bytes of raw
     // (src_offset, dst_sector, dst_offset) triples.  Uncompressed
     // sectors store the triples directly.
-    let pointer_table = if info.fixup_size == 0 {
+    let mut pointer_table = if info.fixup_size == 0 {
         Vec::new()
     } else if info.compression_type == compression::BITKNIT2 {
         let fixup_bytes = decoded_len(
@@ -202,6 +203,10 @@ pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Se
         parse_fixup_blob(&file[start..end], info.fixup_size as usize, endian)?
     };
 
+    // In order of where each pointer lives, for `resolve_pointer`. The sort
+    // is stable: of two pointers at one place the first in the file wins.
+    pointer_table.sort_by_key(|p| p.src_offset);
+
     Ok(Section {
         info,
         data,
@@ -236,10 +241,75 @@ impl Section {
     /// Find the pointer that was stored at byte offset `src` in this
     /// sector's decompressed data, if the fixup table carries it.
     pub fn resolve_pointer(&self, src: usize) -> Option<PointerFixup> {
+        let at = self
+            .pointer_table
+            .partition_point(|p| (p.src_offset as usize) < src);
         self.pointer_table
-            .iter()
+            .get(at)
             .copied()
-            .find(|p| p.src_offset as usize == src)
+            .filter(|p| p.src_offset as usize == src)
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    /// An uncompressed sector with no data and these fixups.
+    fn sector(fixups: &[(u32, u32, u32)]) -> Section {
+        let blob: Vec<u8> = fixups
+            .iter()
+            .flat_map(|&(src, sector, dst)| [src, sector, dst])
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let info = SectionInfo {
+            compression_type: compression::NONE,
+            data_offset: 0,
+            compressed_length: 0,
+            decompressed_length: 0,
+            alignment: 4,
+            oodle_stop_0: 0,
+            oodle_stop_1: 0,
+            fixup_offset: 0,
+            fixup_size: fixups.len() as u32,
+            marshall_offset: 0,
+            marshall_size: 0,
+        };
+        load_section(&blob, info, Endian::Little).unwrap()
+    }
+
+    /// Files are not obliged to list their pointers in order.
+    #[test]
+    fn pointers_are_found_in_any_order() {
+        let s = sector(&[(40, 1, 400), (8, 2, 80), (u32::MAX, 3, 1), (0, 4, 7)]);
+        for (src, dst) in [(0, 7), (8, 80), (40, 400), (u32::MAX as usize, 1)] {
+            assert_eq!(s.resolve_pointer(src).map(|p| p.dst_offset), Some(dst));
+        }
+        for src in [1, 9, 41, u32::MAX as usize + 1] {
+            assert_eq!(s.resolve_pointer(src), None);
+        }
+        assert_eq!(sector(&[]).resolve_pointer(0), None);
+    }
+
+    #[test]
+    fn the_first_of_two_pointers_at_one_place_wins() {
+        let s = sector(&[(8, 1, 1), (4, 0, 0), (8, 2, 2), (8, 3, 3)]);
+        assert_eq!(s.resolve_pointer(8).unwrap().dst_sector, 1);
+    }
+
+    /// Reading a model looks pointers up for every field of every vertex.
+    /// Searching the whole table each time froze the window for most of a
+    /// minute on Diablo II's larger characters.
+    #[test]
+    fn looking_up_many_pointers_is_quick() {
+        let n = 60_000u32;
+        let s = sector(&(0..n).map(|i| (i * 4, 0, i)).collect::<Vec<_>>());
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            assert_eq!(s.resolve_pointer(i as usize * 4).unwrap().dst_offset, i);
+        }
+        let took = start.elapsed();
+        assert!(took.as_secs() < 3, "{n} lookups took {took:?}");
     }
 }
 
