@@ -155,10 +155,10 @@ pub fn show(ui: &mut egui::Ui) {
     let (mut code, mut started): (Code, Option<f64>) =
         ctx.data(|d| d.get_temp(id)).unwrap_or_default();
 
-    // Arrows, letters and Enter all mean something to a focused widget, so
-    // only listen while nothing has the keyboard.  Keys are read, never
-    // taken: whatever else they do still happens.
-    if ctx.memory(|m| m.focused().is_none()) {
+    // Arrows, letters and Enter all mean something in a text field, so do
+    // not listen while one has the keyboard.  Keys are read, never taken:
+    // whatever else they do still happens.
+    if !ctx.text_edit_focused() {
         let pressed: Vec<egui::Key> = ctx.input(|i| {
             i.events
                 .iter()

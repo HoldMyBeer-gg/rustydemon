@@ -1,4 +1,5 @@
 use crate::app::CascExplorerApp;
+use crate::ui::keynav::{Column, Rows};
 use crate::ui::theme::{self, rd};
 
 /// Most rows drawn per folder, for sub-folders and for files separately.
@@ -44,14 +45,16 @@ fn overflow_label(hidden: usize, noun: &str, folder: &str) -> String {
 /// automation can tell the list is incomplete.
 fn overflow_row(
     ui: &mut egui::Ui,
+    rows: &mut Rows,
+    id: egui::Id,
     depth: i32,
     hidden: usize,
     noun: &str,
     folder: &str,
 ) -> egui::Response {
     let label = overflow_label(hidden, noun, folder);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::click());
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 20.0));
+    let resp = ui.interact(rect, id, rows.place(ui.ctx(), id).sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let color = if resp.hovered() {
         rd::FG_PRIMARY
@@ -67,6 +70,7 @@ fn overflow_row(
         egui::FontId::proportional(12.0),
         color,
     );
+    rows.placed(ui, rect, &resp, depth, None);
     resp
 }
 
@@ -112,16 +116,19 @@ pub fn draw_tree(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<TreeCli
     apply_expansion_commands(ui, app);
     let mut click: Option<TreeClick> = None;
 
+    let mut rows = Rows::begin(ui.ctx(), Column::Tree);
     egui::ScrollArea::vertical().show(ui, |ui| {
         // "Game Root" pseudo-row at depth 0.
-        click = draw_folder_rows(ui, app, "", 0, "Game Root", true);
+        click = draw_folder_rows(ui, app, &mut rows, "", 0, "Game Root", true);
     });
+    rows.end(ui.ctx());
     click
 }
 
 fn draw_folder_rows(
     ui: &mut egui::Ui,
     app: &mut CascExplorerApp,
+    rows: &mut Rows,
     path: &str,
     depth: i32,
     display_name: &str,
@@ -136,12 +143,16 @@ fn draw_folder_rows(
     if !path.is_empty() || depth == 0 {
         let row = tree_row(
             ui,
-            depth,
-            Some(is_open),
-            "📁",
-            display_name,
-            is_browsed,
-            false,
+            rows,
+            Column::Tree.row_id(("folder", path)),
+            TreeRow {
+                depth,
+                caret: Some(is_open),
+                icon: "📁",
+                name: display_name,
+                is_browsed,
+                is_sel: false,
+            },
         );
         // Caret toggles expansion (root is force-open and ignores toggles).
         if row.caret_clicked && !force_open {
@@ -178,16 +189,27 @@ fn draw_folder_rows(
         } else {
             format!("{path}/{name}")
         };
-        if let Some(c) = draw_folder_rows(ui, app, &child, depth + 1, name, false) {
+        if let Some(c) = draw_folder_rows(ui, app, rows, &child, depth + 1, name, false) {
             click = Some(c);
         }
     }
 
     let hidden_folders = hidden_rows(sub_names.len());
-    if hidden_folders > 0
-        && overflow_row(ui, depth + 1, hidden_folders, "folder", display_name).clicked()
-    {
-        click = Some(TreeClick::Folder(path.to_string()));
+    if hidden_folders > 0 {
+        let id = Column::Tree.row_id(("more folders", path));
+        if overflow_row(
+            ui,
+            rows,
+            id,
+            depth + 1,
+            hidden_folders,
+            "folder",
+            display_name,
+        )
+        .clicked()
+        {
+            click = Some(TreeClick::Folder(path.to_string()));
+        }
     }
 
     // Files.
@@ -196,21 +218,27 @@ fn draw_folder_rows(
         let is_sel = selected_hash == Some(file.hash);
         let row = tree_row(
             ui,
-            depth + 1,
-            None,
-            file_icon(&file.name),
-            &file.name,
-            false,
-            is_sel,
+            rows,
+            Column::Tree.row_id(("file", path, &file.name)),
+            TreeRow {
+                depth: depth + 1,
+                caret: None,
+                icon: file_icon(&file.name),
+                name: &file.name,
+                is_browsed: false,
+                is_sel,
+            },
         );
-        if row.body.clicked() {
+        if row.body.clicked() || row.arrived {
             click = Some(TreeClick::File(file.hash));
         }
     }
     let hidden_files = hidden_rows(files.len());
-    if hidden_files > 0 && overflow_row(ui, depth + 1, hidden_files, "file", display_name).clicked()
-    {
-        click = Some(TreeClick::Folder(path.to_string()));
+    if hidden_files > 0 {
+        let id = Column::Tree.row_id(("more files", path));
+        if overflow_row(ui, rows, id, depth + 1, hidden_files, "file", display_name).clicked() {
+            click = Some(TreeClick::Folder(path.to_string()));
+        }
     }
 
     click
@@ -237,19 +265,37 @@ fn fit_name(
 struct TreeRowResponse {
     body: egui::Response,
     caret_clicked: bool,
+    /// The arrow keys landed on the row.
+    arrived: bool,
 }
 
-/// Render one tree row. `caret` = Some(is_open) draws a rotating `▶`;
-/// None is a file row.
-fn tree_row(
-    ui: &mut egui::Ui,
+/// What one tree row shows.
+struct TreeRow<'a> {
     depth: i32,
+    /// `Some(is_open)` draws a caret; `None` is a file row.
     caret: Option<bool>,
-    icon: &str,
-    name: &str,
+    icon: &'a str,
+    name: &'a str,
     is_browsed: bool,
     is_sel: bool,
+}
+
+/// Render one tree row, known to the keyboard as `body_id`.
+fn tree_row(
+    ui: &mut egui::Ui,
+    rows: &mut Rows,
+    body_id: egui::Id,
+    row: TreeRow<'_>,
 ) -> TreeRowResponse {
+    let TreeRow {
+        depth,
+        caret,
+        icon,
+        name,
+        is_browsed,
+        is_sel,
+    } = row;
+    let keys = rows.place(ui.ctx(), body_id);
     let indent = 6.0 + depth as f32 * 12.0;
     let row_height = 20.0;
     // Allocate the full row hover-only; we install two click hit-zones below.
@@ -266,18 +312,12 @@ fn tree_row(
     let body_rect =
         egui::Rect::from_min_max(egui::pos2(rect.left() + caret_w, rect.top()), rect.max);
 
-    let caret_id = ui
-        .scope_id()
-        .with(("caret", rect.min.x.to_bits(), rect.min.y.to_bits()));
-    let body_id = ui
-        .scope_id()
-        .with(("body", rect.min.x.to_bits(), rect.min.y.to_bits()));
-    let caret_resp = if caret.is_some() {
-        Some(ui.interact(caret_rect, caret_id, egui::Sense::click()))
-    } else {
-        None
-    };
-    let body_resp = ui.interact(body_rect, body_id, egui::Sense::click());
+    // The caret is for the mouse: from the keyboard, Left and Right on the
+    // row itself do its job.
+    let caret_resp = caret
+        .is_some()
+        .then(|| ui.interact(caret_rect, body_id.with("caret"), egui::Sense::CLICK));
+    let body_resp = ui.interact(body_rect, body_id, keys.sense);
 
     // The row is painted by hand below, so egui knows nothing about it
     // unless we describe it.  Without this the whole file browser is
@@ -361,9 +401,12 @@ fn tree_row(
         body_resp
     };
 
+    rows.placed(ui, rect, &body_resp, depth, caret);
+
     TreeRowResponse {
         body: body_resp,
-        caret_clicked: caret_resp.map(|r| r.clicked()).unwrap_or(false),
+        caret_clicked: keys.toggle || caret_resp.is_some_and(|r| r.clicked()),
+        arrived: keys.arrived,
     }
 }
 
@@ -419,12 +462,27 @@ mod a11y_tests {
             .collect()
     }
 
+    fn draw_row(ui: &mut egui::Ui, row: TreeRow<'_>) {
+        let mut rows = Rows::begin(ui.ctx(), Column::Tree);
+        tree_row(ui, &mut rows, Column::Tree.row_id("row"), row);
+    }
+
     /// Hand-painted rows must still describe themselves, or screen readers
     /// and UI automation see an empty file browser.
     #[test]
     fn folder_row_is_published_with_its_name() {
         let names = published_names(|ui| {
-            tree_row(ui, 1, Some(false), "📁", "interface", false, false);
+            draw_row(
+                ui,
+                TreeRow {
+                    depth: 1,
+                    caret: Some(false),
+                    icon: "📁",
+                    name: "interface",
+                    is_browsed: false,
+                    is_sel: false,
+                },
+            );
         });
         assert!(names.iter().any(|n| n == "interface"), "{names:?}");
     }
@@ -432,12 +490,32 @@ mod a11y_tests {
     #[test]
     fn folder_caret_says_what_it_will_do() {
         let closed = published_names(|ui| {
-            tree_row(ui, 1, Some(false), "📁", "interface", false, false);
+            draw_row(
+                ui,
+                TreeRow {
+                    depth: 1,
+                    caret: Some(false),
+                    icon: "📁",
+                    name: "interface",
+                    is_browsed: false,
+                    is_sel: false,
+                },
+            );
         });
         assert!(closed.iter().any(|n| n == "Expand interface"), "{closed:?}");
 
         let open = published_names(|ui| {
-            tree_row(ui, 1, Some(true), "📁", "interface", false, false);
+            draw_row(
+                ui,
+                TreeRow {
+                    depth: 1,
+                    caret: Some(true),
+                    icon: "📁",
+                    name: "interface",
+                    is_browsed: false,
+                    is_sel: false,
+                },
+            );
         });
         assert!(open.iter().any(|n| n == "Collapse interface"), "{open:?}");
     }
@@ -445,7 +523,17 @@ mod a11y_tests {
     #[test]
     fn file_row_is_published_with_its_name() {
         let names = published_names(|ui| {
-            tree_row(ui, 2, None, "📄", "bindings.xml", false, true);
+            draw_row(
+                ui,
+                TreeRow {
+                    depth: 2,
+                    caret: None,
+                    icon: "📄",
+                    name: "bindings.xml",
+                    is_browsed: false,
+                    is_sel: true,
+                },
+            );
         });
         assert!(names.iter().any(|n| n == "bindings.xml"), "{names:?}");
     }
@@ -486,7 +574,9 @@ mod overflow_tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let out = crate::ui::a11y::testing::frame(&ctx, |ui| {
-            overflow_row(ui, 2, 54_489, "file", "head");
+            let mut rows = Rows::begin(ui.ctx(), Column::Tree);
+            let id = Column::Tree.row_id("more");
+            overflow_row(ui, &mut rows, id, 2, 54_489, "file", "head");
         });
         let names: Vec<String> = out
             .nodes
