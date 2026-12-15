@@ -1,6 +1,9 @@
 pub(crate) mod a11y;
 mod about;
 mod egg;
+pub(crate) mod listing;
+#[cfg(test)]
+mod listing_tests;
 mod menu;
 pub(crate) mod model_window;
 pub(crate) mod preview;
