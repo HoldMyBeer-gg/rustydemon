@@ -1,6 +1,5 @@
 use crate::app::CascExplorerApp;
 use crate::ui::theme::{self, rd};
-use rustydemon_lib::{CascFile, CascFolder};
 
 /// Most rows drawn per folder, for sub-folders and for files separately.
 ///
@@ -128,23 +127,6 @@ fn draw_folder_rows(
     display_name: &str,
     force_open: bool,
 ) -> Option<TreeClick> {
-    // Snapshot folder contents up-front so the borrow on `app.handler`
-    // is released before we recurse (which needs `&mut app`).
-    let (sub_names, files): (Vec<String>, Vec<CascFile>) = {
-        let handler = app.handler.as_ref()?;
-        let root = handler.root_folder.as_ref()?;
-        let folder: &CascFolder = if path.is_empty() {
-            root
-        } else {
-            root.navigate(path)?
-        };
-        let mut sn: Vec<String> = folder.folders.keys().cloned().collect();
-        sn.sort_unstable();
-        let mut fs: Vec<CascFile> = folder.files.values().cloned().collect();
-        fs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        (sn, fs)
-    };
-
     let is_open = force_open || app.expanded.contains(path);
     let is_browsed = app.browsed_folder.as_deref() == Some(path);
 
@@ -180,6 +162,14 @@ fn draw_folder_rows(
     if !is_open {
         return click;
     }
+
+    // Only now: a closed folder's contents are not needed, and there can
+    // be a great many of them.
+    let root = app.handler.as_ref().and_then(|h| h.root_folder.as_ref());
+    let Some(listing) = root.and_then(|root| app.listings.get(root, path)) else {
+        return click;
+    };
+    let (sub_names, files) = (&listing.folders, &listing.files);
 
     // Sub-folders.
     for name in sub_names.iter().take(TREE_ROW_CAP) {

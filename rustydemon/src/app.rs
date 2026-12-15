@@ -172,6 +172,8 @@ pub struct CascExplorerApp {
     pub searching: bool,
     /// Currently browsed folder path (set when clicking a folder in the tree).
     pub browsed_folder: Option<String>,
+    /// Sorted contents of the folders shown so far.
+    pub listings: crate::ui::listing::Listings,
 
     // ── Selection ─────────────────────────────────────────────────────────────
     pub selected: Option<SelectedFile>,
@@ -280,6 +282,7 @@ impl CascExplorerApp {
             deep_search_enabled: false,
             searching: false,
             browsed_folder: None,
+            listings: Default::default(),
             selected: None,
             multi_selected: HashSet::new(),
             searchers: registry(),
@@ -371,6 +374,7 @@ impl CascExplorerApp {
                     handler.config.product,
                 );
                 self.handler = Some(Arc::new(handler));
+                self.listings.clear();
                 self.creature_skins = Default::default();
                 self.character_looks = Default::default();
                 self.search_results.clear();
@@ -396,6 +400,7 @@ impl CascExplorerApp {
             }) => {
                 if let Some(handler) = self.handler.as_mut().and_then(Arc::get_mut) {
                     handler.apply_listfile(filenames, tree);
+                    self.listings.clear();
                     self.status = format!("Listfile loaded: {}", path.display());
                 }
                 self.bg_rx = None;
@@ -529,6 +534,7 @@ impl CascExplorerApp {
         // Searches and selections become no-ops until the new handler
         // arrives in the `Opened` branch.
         self.handler = None;
+        self.listings.clear();
         self.creature_skins = Default::default();
         self.character_looks = Default::default();
         self.search_results.clear();

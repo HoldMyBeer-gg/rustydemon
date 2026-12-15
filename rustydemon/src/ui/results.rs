@@ -77,24 +77,11 @@ fn draw_folder_contents(
     let handler = app.handler.as_ref()?;
     let root_folder = handler.root_folder.as_ref()?;
 
-    let folder = if folder_path.is_empty() {
-        root_folder
-    } else {
-        root_folder.navigate(&folder_path)?
-    };
-
-    // Collect subfolders and files.
-    let mut sub_names: Vec<String> = folder.folders.keys().cloned().collect();
-    sub_names.sort_unstable();
-
-    let total_files = folder.files.len();
+    let listing = app.listings.get(root_folder, &folder_path)?;
+    let sub_names = &listing.folders;
+    let total_files = listing.files.len();
     const MAX_FILES: usize = 2000;
-    let mut files: Vec<rustydemon_lib::CascFile> = if total_files > MAX_FILES {
-        folder.files.values().take(MAX_FILES).cloned().collect()
-    } else {
-        folder.files.values().cloned().collect()
-    };
-    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let files = &listing.files[..total_files.min(MAX_FILES)];
 
     let total = sub_names.len() + total_files;
     let sel_count = app.multi_selected.len();
@@ -105,7 +92,7 @@ fn draw_folder_contents(
         Some(FolderAction::ExportSelected) => app.export_selected(),
         Some(FolderAction::ExportFolder) => app.export_folder(),
         Some(FolderAction::SelectAll) => {
-            for file in &files {
+            for file in files {
                 app.multi_selected.insert(file.hash);
             }
         }
@@ -120,7 +107,7 @@ fn draw_folder_contents(
         let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
 
         // Subfolders (single click navigates).
-        for name in &sub_names {
+        for name in sub_names {
             let child_path = if folder_path.is_empty() {
                 name.clone()
             } else {
@@ -135,7 +122,7 @@ fn draw_folder_contents(
         // Files.
         let immortal = is_immortal(app);
         let truncated = total_files > files.len();
-        for file in &files {
+        for file in files {
             let is_multi = app.multi_selected.contains(&file.hash);
             let is_preview = app
                 .selected
