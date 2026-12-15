@@ -40,9 +40,10 @@ mod imp {
     pub const UNAVAILABLE: &str = "Audio playback unavailable (no output device).";
 
     use std::io::Cursor;
-    use std::time::Instant;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::time::{Duration, Instant};
 
-    use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+    use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
     pub struct AudioPlayer {
         _stream: OutputStream,
@@ -52,6 +53,67 @@ mod imp {
         started_at: Option<Instant>,
         paused_at: Option<Instant>,
         paused_accumulated_ms: u128,
+    }
+
+    /// A sound that ends early if its decoder panics.
+    ///
+    /// The decoders are other people's crates. The FLAC one indexes past
+    /// its block when a frame has fewer channels than the header says, and
+    /// it runs on the sound thread, where a panic ends all playback.
+    pub struct Guarded {
+        /// `None` once the decoder has panicked: it is not used again.
+        sound: Option<Decoder<Cursor<Vec<u8>>>>,
+        /// As the file opened. An MP3 may change them from frame to frame, so
+        /// the decoder is asked first.
+        sample_rate: u32,
+        channels: u16,
+    }
+
+    impl Iterator for Guarded {
+        type Item = i16;
+
+        fn next(&mut self) -> Option<i16> {
+            let sound = self.sound.as_mut()?;
+            let sample = catch_unwind(AssertUnwindSafe(|| sound.next()));
+            if sample.is_err() {
+                self.sound = None;
+            }
+            sample.ok().flatten()
+        }
+    }
+
+    impl Source for Guarded {
+        fn current_frame_len(&self) -> Option<usize> {
+            self.sound
+                .as_ref()
+                .map_or(Some(0), Source::current_frame_len)
+        }
+        fn channels(&self) -> u16 {
+            let now = self.sound.as_ref().map(Source::channels);
+            now.filter(|c| *c > 0).unwrap_or(self.channels)
+        }
+        fn sample_rate(&self) -> u32 {
+            let now = self.sound.as_ref().map(Source::sample_rate);
+            now.filter(|r| *r > 0).unwrap_or(self.sample_rate)
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    pub fn decode(bytes: Vec<u8>) -> Result<Guarded, String> {
+        let sound = catch_unwind(|| Decoder::new(Cursor::new(bytes)))
+            .map_err(|_| "decode error: damaged file".to_string())?
+            .map_err(|e| format!("decode error: {e}"))?;
+        let (sample_rate, channels) = (sound.sample_rate(), sound.channels());
+        if sample_rate == 0 || channels == 0 {
+            return Err("decode error: no sample rate or channels".into());
+        }
+        Ok(Guarded {
+            sound: Some(sound),
+            sample_rate,
+            channels,
+        })
     }
 
     impl AudioPlayer {
@@ -70,8 +132,7 @@ mod imp {
 
         pub fn play(&mut self, bytes: Vec<u8>, label: String) -> Result<(), String> {
             self.stop();
-            let cursor = Cursor::new(bytes);
-            let decoder = Decoder::new(cursor).map_err(|e| format!("decode error: {e}"))?;
+            let decoder = decode(bytes)?;
             let sink =
                 Sink::try_new(&self.stream_handle).map_err(|e| format!("sink error: {e}"))?;
             sink.append(decoder);
@@ -206,6 +267,81 @@ mod tests {
         assert!(AudioPlayer::try_new().is_none());
         assert!(UNAVAILABLE.contains("not built"), "{UNAVAILABLE}");
         assert!(!UNAVAILABLE.contains("device"), "{UNAVAILABLE}");
+    }
+
+    /// The Play button was offered for FLAC long before anything decoded it.
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "audio"))]
+    #[test]
+    fn flac_is_decoded() {
+        use rodio::Source;
+        assert!(is_audio_filename("Sound/Click.FLAC"));
+        let stereo = include_bytes!("testdata/tone_16bit.flac").to_vec();
+        let stereo = imp::decode(stereo).expect("16 bit stereo");
+        assert_eq!((stereo.sample_rate(), stereo.channels()), (22050, 2));
+        assert_eq!(stereo.count(), 2205 * 2);
+
+        let mono = include_bytes!("testdata/tone_24bit.flac").to_vec();
+        let mono = imp::decode(mono).expect("24 bit mono");
+        assert_eq!((mono.sample_rate(), mono.channels()), (48000, 1));
+        let loudest = mono.map(|s| s.unsigned_abs()).max();
+        assert!(loudest > Some(1000), "the tone is silent: {loudest:?}");
+    }
+
+    /// One short tone in every format the Play button is offered for.
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "audio"))]
+    const TONES: [(&str, &[u8]); 5] = [
+        ("tone.wav", include_bytes!("testdata/tone.wav")),
+        ("tone.mp3", include_bytes!("testdata/tone.mp3")),
+        ("tone.ogg", include_bytes!("testdata/tone.ogg")),
+        (
+            "tone_16bit.flac",
+            include_bytes!("testdata/tone_16bit.flac"),
+        ),
+        (
+            "tone_24bit.flac",
+            include_bytes!("testdata/tone_24bit.flac"),
+        ),
+    ];
+
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "audio"))]
+    #[test]
+    fn every_format_with_a_play_button_is_decoded() {
+        for (name, tone) in TONES {
+            assert!(is_audio_filename(name));
+            let sound = imp::decode(tone.to_vec()).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let loudest = sound.map(|s| s.unsigned_abs()).max();
+            assert!(loudest > Some(1000), "{name} is silent: {loudest:?}");
+        }
+    }
+
+    /// A damaged file ends early or is refused. A panic while opening it
+    /// would take the app down, and one while playing it runs on the sound
+    /// thread, after which nothing plays until a restart.
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "audio"))]
+    #[test]
+    fn a_damaged_file_does_not_panic() {
+        use rodio::Source;
+        let play = |bytes: Vec<u8>| {
+            if let Ok(sound) = imp::decode(bytes) {
+                assert!(sound.sample_rate() > 0 && sound.channels() > 0);
+                sound.take(100_000).count();
+            }
+        };
+        for (name, tone) in TONES {
+            // Every byte of the FLAC files, whose decoder is the one known
+            // to panic, and a sample of the rest to keep this quick.
+            let step = if name.ends_with(".flac") { 1 } else { 13 };
+            for cut in (0..tone.len()).step_by(step) {
+                play(tone[..cut].to_vec());
+            }
+            for at in (0..tone.len()).step_by(step) {
+                for value in [0x00, 0x7F, 0xFF] {
+                    let mut bad = tone.to_vec();
+                    bad[at] = value;
+                    play(bad);
+                }
+            }
+        }
     }
 
     /// A build with playback can only fail to start for want of a device.
