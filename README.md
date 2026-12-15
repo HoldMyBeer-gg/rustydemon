@@ -195,6 +195,22 @@ sudo pacman -S gtk3 libxcb xkbcommon openssl
 sudo dnf install gtk3-devel libxcb-devel libxkbcommon-devel openssl-devel
 ```
 
+**Sound on Linux:** downloads newer than 0.9.3 play sound. A build from source does not unless you
+ask for it, because that needs the ALSA development package (`libasound2-dev` on Debian,
+`alsa-lib` on Arch, `alsa-lib-devel` on Fedora):
+
+```bash
+cargo build --release -p rustydemon --features audio
+```
+
+SteamOS has the library but not the development package. There, point cargo at the library
+instead, with nothing to install:
+
+```bash
+cargo build --release -p rustydemon --features audio \
+  --config 'target.x86_64-unknown-linux-gnu.alsa.rustc-link-lib=["asound"]'
+```
+
 > **Steam Deck (Desktop Mode):** SteamOS has very limited space outside `/home`, so install
 > [Homebrew](https://brew.sh), `rustup`, and `gcc` to your SD card rather than the internal drive.
 > Once Rust is available, install the Arch deps above via `pacman` and build normally.

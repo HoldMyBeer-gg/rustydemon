@@ -7,6 +7,7 @@ pkgbase = rustydemon-bin
 	license = LicenseRef-AGPL-3.0-or-later-with-Commons-Clause
 	depends = glibc
 	depends = gcc-libs
+	depends = alsa-lib
 	depends = libxkbcommon
 	depends = wayland
 	depends = libx11
