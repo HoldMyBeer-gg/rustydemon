@@ -332,11 +332,11 @@ fn read_quantised(
     for (_, elements, _) in layouts {
         for e in elements {
             let (q, scale) = read_packed(r, e.kind != b'B')?;
-            if q.len() != e.count * vertex_count {
+            if e.count.checked_mul(vertex_count) != Some(q.len()) {
                 return Err(MessiahError::Malformed(format!(
-                    "element holds {} values, expected {}",
+                    "element holds {} values, expected {} for each of {vertex_count} vertices",
                     q.len(),
-                    e.count * vertex_count
+                    e.count
                 )));
             }
             let value =
@@ -379,7 +379,14 @@ fn read_packed(r: &mut Reader<'_>, float: bool) -> Result<Packed, MessiahError> 
     if bits > 32 {
         return Err(MessiahError::Malformed(format!("{bits} bits per value")));
     }
-    let bytes = r.take((count * bits as usize).div_ceil(8))?;
+    // At zero bits a run takes no input, so nothing but this ties its
+    // count to the file. No run can hold more values than the file has bits.
+    let most = r.data.len().saturating_mul(8);
+    let packed = count
+        .checked_mul(bits as usize)
+        .filter(|_| count <= most)
+        .ok_or_else(|| MessiahError::Malformed(format!("a run of {count} values")))?;
+    let bytes = r.take(packed.div_ceil(8))?;
     let mut values = Vec::with_capacity(count);
     let (mut acc, mut held, mut i) = (0u64, 0u32, 0usize);
     let mask = if bits == 32 {

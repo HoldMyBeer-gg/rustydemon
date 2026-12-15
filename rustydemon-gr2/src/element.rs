@@ -246,7 +246,12 @@ impl<'a> Ctx<'a> {
 
             let value = if info.array_size > 0 {
                 // Fixed-size array of N entries of this type.
-                let mut entries = Vec::with_capacity(info.array_size as usize);
+                let sector_len = self
+                    .sections
+                    .get(data_sector_id as usize)
+                    .map_or(0, |s| s.data.len());
+                let mut entries =
+                    Vec::with_capacity(array_room(info.array_size, sector_len, *data_cursor));
                 for _ in 0..info.array_size {
                     entries.push(self.read_value(
                         data_sector_id,
@@ -656,4 +661,56 @@ fn advance_data(cursor: &mut usize, n: usize, sec: &Section) -> Result<()> {
     }
     *cursor += n;
     Ok(())
+}
+
+/// How many array entries to keep room for: the stated count, or the bytes
+/// left in the data sector if that is fewer. Every entry takes at least one.
+fn array_room(stated: i32, len: usize, at: usize) -> usize {
+    let left = len.saturating_sub(at);
+    usize::try_from(stated).map_or(0, |n| n.min(left))
+}
+
+#[cfg(test)]
+mod hostile_array_tests {
+    use super::*;
+    use crate::section::SectionInfo;
+
+    /// One sector holding a single 32-bit type descriptor and no data.
+    fn sector(type_id: u32, array_size: i32) -> Section {
+        let mut data = vec![0u8; 64];
+        data[..4].copy_from_slice(&type_id.to_le_bytes());
+        data[12..16].copy_from_slice(&array_size.to_le_bytes());
+        Section {
+            info: SectionInfo {
+                compression_type: 0,
+                data_offset: 0,
+                compressed_length: 64,
+                decompressed_length: 64,
+                alignment: 4,
+                oodle_stop_0: 0,
+                oodle_stop_1: 0,
+                fixup_offset: 0,
+                fixup_size: 0,
+                marshall_offset: 0,
+                marshall_size: 0,
+            },
+            data,
+            pointer_table: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_array_longer_than_its_sector_is_an_error() {
+        let sections = [sector(10, i32::MAX)];
+        let read = parse_elements(&sections, Endian::Little, false, 0, 0, 64, 0);
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn room_is_kept_only_for_entries_the_sector_can_hold() {
+        assert_eq!(array_room(i32::MAX, 64, 64), 0);
+        assert_eq!(array_room(i32::MAX, 64, 60), 4);
+        assert_eq!(array_room(3, 64, 0), 3);
+        assert_eq!(array_room(3, 10, 64), 0);
+    }
 }
