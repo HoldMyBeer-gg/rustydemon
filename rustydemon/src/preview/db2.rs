@@ -20,6 +20,8 @@
 //! hands those over as zeros (see `CascHandler::open_file_by_fdid_partial`);
 //! a section with a key and nothing but zeros is skipped.
 
+use std::collections::HashMap;
+
 /// One row: its id, and the requested fields in the order asked for.  Each
 /// field is a list because a field can be an array.  Signed fields are
 /// sign-extended.
@@ -371,10 +373,18 @@ impl Table {
                     fields,
                 });
             }
+            // Where each id is in `rows`; the first row with an id wins.
+            let mut place_of: HashMap<u32, usize> = HashMap::new();
+            if copy_count > 0 {
+                for (at, row) in rows.iter().enumerate().skip(first_row) {
+                    place_of.entry(row.id).or_insert(at);
+                }
+            }
             for c in 0..copy_count {
                 let (new, source) = (copies.u32(c * 8)?, copies.u32(c * 8 + 4)?);
-                if let Some(row) = rows[first_row..].iter().find(|r| r.id == source) {
+                if let Some(row) = place_of.get(&source).map(|&at| &rows[at]) {
                     let (parent, fields) = (row.parent, row.fields.clone());
+                    place_of.entry(new).or_insert(rows.len());
                     rows.push(Row {
                         id: new,
                         parent,
@@ -875,5 +885,53 @@ pub(crate) mod tests {
     fn tables_with_variable_size_records_are_refused_by_name() {
         let err = Table::parse(&file(1, &[]), &[0]).unwrap_err();
         assert!(err.contains("variable"), "{err}");
+    }
+
+    /// Rows 0 to `n`, each with its id in column 0, and these copies.
+    fn copied(n: u32, copies: Vec<(u32, u32)>) -> Vec<u8> {
+        file(
+            HAS_ID_LIST,
+            &[Section {
+                key: 0,
+                records: (0..n).map(|i| record(i, 777, 1, 0, -3)).collect(),
+                ids: (0..n).collect(),
+                copies,
+                parents: vec![],
+                strings: vec![],
+            }],
+        )
+    }
+
+    /// A row can copy one that is a copy itself, if that one came first;
+    /// a copy of a row that is not there is left out.
+    #[test]
+    fn copies_of_copies_and_of_nothing() {
+        let f = copied(3, vec![(10, 2), (11, 10), (12, 99), (13, 14), (14, 0)]);
+        let t = Table::parse(&f, &[0]).unwrap();
+        assert_eq!(row(&t, 10).fields, row(&t, 2).fields);
+        assert_eq!(row(&t, 11).fields, row(&t, 2).fields);
+        assert_eq!(row(&t, 14).fields, row(&t, 0).fields);
+        let ids: Vec<u32> = t.rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, [0, 1, 2, 10, 11, 14]);
+    }
+
+    /// Two copies may claim one id. A copy of that id is of the first.
+    #[test]
+    fn a_copy_is_of_the_first_row_with_the_id() {
+        let t = Table::parse(&copied(3, vec![(10, 1), (10, 2), (11, 10)]), &[0]).unwrap();
+        assert_eq!(row(&t, 11).fields, row(&t, 1).fields);
+    }
+
+    /// Finding the row to copy must not search the table from the start
+    /// each time.
+    #[test]
+    fn many_copied_rows_are_read_quickly() {
+        let n = 60_000;
+        let f = copied(n, (0..n).map(|i| (n + i, i)).collect());
+        let start = std::time::Instant::now();
+        let t = Table::parse(&f, &[0]).unwrap();
+        let took = start.elapsed();
+        assert_eq!(t.rows.len(), 2 * n as usize);
+        assert!(took.as_secs() < 5, "took {took:?}");
     }
 }
