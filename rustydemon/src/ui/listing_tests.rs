@@ -29,7 +29,7 @@ fn root(child: CascFolder) -> CascFolder {
 
 /// The app with an archive open that holds `tree`. The archive itself is a
 /// Diablo Immortal install with nothing in it.
-fn app_with(tag: &str, tree: CascFolder) -> (egui::Context, CascExplorerApp) {
+pub(super) fn app_with(tag: &str, tree: CascFolder) -> (egui::Context, CascExplorerApp) {
     let base = std::env::temp_dir().join(format!("rd-listing-{tag}-{}", std::process::id()));
     let mpk = base.join("Package").join("MPK");
     std::fs::create_dir_all(&mpk).unwrap();
