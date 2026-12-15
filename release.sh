@@ -9,7 +9,7 @@
 # that references an as-yet-unpublished dependency.
 #
 # Publish order (each after what it depends on):
-#   rustydemon-blp2, rustydemon-gr2, rustydemon-mpk, rustydemon-messiah
+#   rustydemon-blp2, rustydemon-gr2, rustydemon-mpk, rustydemon-mdx, rustydemon-messiah
 #   (needs mpk), rustydemon-lib (needs mpk and messiah)
 #
 # The GUI (rustydemon) and CLI (rustydemon-cli) ship as release binaries, not
@@ -79,6 +79,7 @@ git tag "v${NEW_VERSION}"
 publish rustydemon-blp2
 publish rustydemon-gr2
 publish rustydemon-mpk
+publish rustydemon-mdx
 publish rustydemon-messiah
 publish rustydemon-lib
 

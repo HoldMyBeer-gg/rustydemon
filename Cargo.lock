@@ -3936,6 +3936,7 @@ dependencies = [
  "rustydemon-blp2",
  "rustydemon-gr2",
  "rustydemon-lib",
+ "rustydemon-mdx",
  "rustydemon-messiah",
  "texture2ddecoder",
  "wgpu",
@@ -3995,6 +3996,13 @@ dependencies = [
  "rustydemon-mpk",
  "thiserror 2.0.18",
  "ureq",
+]
+
+[[package]]
+name = "rustydemon-mdx"
+version = "0.9.3"
+dependencies = [
+ "thiserror 2.0.18",
 ]
 
 [[package]]
