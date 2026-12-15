@@ -10,6 +10,7 @@ license=('LicenseRef-AGPL-3.0-or-later-with-Commons-Clause')
 depends=(
   'glibc'
   'gcc-libs'
+  'alsa-lib'
   'libxkbcommon'
   'wayland'
   'libx11'

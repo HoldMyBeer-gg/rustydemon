@@ -47,10 +47,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
-      # No system packages are installed: nothing in the dependency tree
-      # links one at build time (see the Clippy job in ci.yml).
+      # The one system package the build needs, for sound in the preview
+      # panel. Everything else is loaded at run time.
+      - name: Install the ALSA development package
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Build
-        run: cargo build --release --target x86_64-unknown-linux-gnu -p rustydemon
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p rustydemon --features audio
+      - name: Check it was built with sound
+        run: scripts/check-linux-sound.sh target/x86_64-unknown-linux-gnu/release/rustydemon
       - name: Package
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
