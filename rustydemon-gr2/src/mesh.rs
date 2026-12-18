@@ -108,6 +108,10 @@ fn extract_mesh(mesh_fields: &[Element]) -> Option<Mesh> {
     // TriCount stored in the first Groups entry.
     let topo_children = find_reference_children(mesh_fields, "PrimaryTopology")?;
     let indices = read_indices(topo_children)?;
+    // Indices are file integers: one past the vertices is no mesh.
+    if !indices_fit(&indices, positions.len()) {
+        return None;
+    }
 
     // Find the material_index from the first group.
     let material_index = find_elem(topo_children, "Groups")
@@ -159,6 +163,11 @@ fn groups_of<'a>(elements: &'a [Element], name: &str) -> Option<&'a [Vec<Element
     }
 }
 
+/// Whether every index names one of `vertices` vertices.
+fn indices_fit(indices: &[u32], vertices: usize) -> bool {
+    indices.iter().all(|&i| (i as usize) < vertices)
+}
+
 /// Read an indices array from the `PrimaryTopology` struct, handling
 /// both `Indices16` (u16 / ReferenceArray of single-field structs) and
 /// `Indices` (u32 / same layout with u32 fields).
@@ -167,7 +176,9 @@ fn read_indices(topology_fields: &[Element]) -> Option<Vec<u32>> {
     if let Some(ix16) = find_elem(topology_fields, "Indices16") {
         if let Some(v) = read_int_array_flat(ix16) {
             if !v.is_empty() {
-                return Some(v);
+                // Stored as signed Int16, so past 32767 they come out
+                // negative: an index is the low 16 bits.
+                return Some(v.into_iter().map(|i| i & 0xFFFF).collect());
             }
         }
     }
@@ -363,5 +374,30 @@ mod tests {
         assert_eq!(albedo_texture(&no_albedo, 0), None);
         assert_eq!(albedo_texture(&[], 0), None);
         assert_eq!(albedo_texture(&no_albedo, 5), None);
+    }
+
+    #[test]
+    fn indices_must_name_vertices_the_mesh_has() {
+        assert!(indices_fit(&[0, 1, 2], 3));
+        assert!(!indices_fit(&[0, 1, 3], 3));
+        assert!(!indices_fit(&[u32::MAX], 3));
+    }
+
+    /// D2R stores Indices16 as signed Int16, so an index past 32767 comes
+    /// out of the walker negative. treewall02_combined_lod0 has 48,948
+    /// vertices and names the last as -16589.
+    #[test]
+    fn sixteen_bit_indices_past_32767_are_read_unsigned() {
+        let entry = |v: i32| {
+            vec![Element {
+                name: "Int16".into(),
+                value: ElementValue::I32(v),
+            }]
+        };
+        let topology = [Element {
+            name: "Indices16".into(),
+            value: ElementValue::ReferenceArray(vec![entry(0), entry(-16589), entry(32767)]),
+        }];
+        assert_eq!(read_indices(&topology), Some(vec![0, 48947, 32767]));
     }
 }

@@ -100,7 +100,11 @@ fn track(d: &[u8], hdr: usize, bone: usize, each: usize) -> Result<(usize, usize
         return Ok((0, 0));
     }
     let start = DATA_BASE + u32_at(d, e + 4)? as usize;
-    if start + count * each > d.len() {
+    let end = count
+        .checked_mul(each)
+        .and_then(|n| n.checked_add(start))
+        .filter(|&end| end <= d.len());
+    if end.is_none() {
         return Err(format!("track of bone {bone} runs past the end"));
     }
     Ok((start, count))
@@ -123,6 +127,19 @@ pub fn parse(d: &[u8]) -> Result<Animation, String> {
     if names + count * 64 > d.len() {
         return Err("bone names run past the end".into());
     }
+    // Every track's keys are counted against the file: real files give
+    // each track its own keys, so they can never come to more than it.
+    let mut key_bytes = 0usize;
+    let mut spend = |n: usize, each: usize| -> Result<(), String> {
+        key_bytes = key_bytes.saturating_add(n.saturating_mul(each));
+        if key_bytes > d.len() {
+            return Err(format!(
+                "tracks name more keys than the file's {} bytes could hold",
+                d.len()
+            ));
+        }
+        Ok(())
+    };
     for b in 0..count {
         let raw = &d[names + b * 64..names + (b + 1) * 64];
         let end = raw.iter().position(|&c| c == 0).unwrap_or(64);
@@ -131,6 +148,7 @@ pub fn parse(d: &[u8]) -> Result<Animation, String> {
             ..Default::default()
         };
         let (s, n) = track(d, 0xD8, b, 16)?;
+        spend(n, 16)?;
         for k in 0..n {
             let at = s + k * 16;
             t.translation.push((
@@ -139,6 +157,7 @@ pub fn parse(d: &[u8]) -> Result<Animation, String> {
             ));
         }
         let (s, n) = track(d, 0xEC, b, 12)?;
+        spend(n, 12)?;
         for k in 0..n {
             let at = s + k * 12;
             let mut q = [0f32; 4];
@@ -152,6 +171,7 @@ pub fn parse(d: &[u8]) -> Result<Animation, String> {
             t.rotation.push((u32_at(d, at)?, q));
         }
         let (s, n) = track(d, 0xFC, b, 8)?;
+        spend(n, 8)?;
         for k in 0..n {
             let at = s + k * 8;
             t.scale.push((u32_at(d, at)?, f32_at(d, at + 4)?));

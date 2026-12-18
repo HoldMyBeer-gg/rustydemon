@@ -270,3 +270,38 @@ fn a_short_run_at_zero_bits_is_read() {
     let mesh = Mesh::parse(&compressed_quad_with(6, &run)).unwrap();
     assert_eq!(mesh.indices, vec![0; 6]);
 }
+
+#[test]
+fn a_uv_element_stored_as_bytes_is_left_out_not_read_past_the_vertex() {
+    let mut stream = Vec::new();
+    for _ in 0..3 {
+        stream.extend(f32s(&[0.0, 0.0, 0.0]));
+        stream.extend([0, 0]); // T2B
+    }
+    let mesh = Fixture {
+        formats: ["P3F_T2B", "None", "None", "None"],
+        streams: vec![stream],
+        ..static_triangle()
+    };
+    let parsed = Mesh::parse(&mesh.bytes()).unwrap();
+    assert_eq!(parsed.uvs, [[0.0, 0.0]; 3]);
+    assert_eq!(parsed.positions.len(), 3);
+}
+
+#[test]
+fn a_submesh_past_the_indices_or_vertices_is_refused() {
+    for submesh in [
+        [u32::MAX, 3, 0, 3],
+        [0, u32::MAX, 0, 3],
+        [1, 3, 0, 3],
+        [0, 3, u32::MAX, 3],
+        [0, 3, 1, 3],
+    ] {
+        let mesh = Fixture {
+            submeshes: vec![submesh],
+            ..static_triangle()
+        };
+        assert!(Mesh::parse(&mesh.bytes()).is_err(), "{submesh:?}");
+    }
+    assert!(Mesh::parse(&static_triangle().bytes()).is_ok());
+}

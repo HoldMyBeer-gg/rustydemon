@@ -211,6 +211,24 @@ impl Mesh {
                 "index {bad} past {vertex_count} vertices"
             )));
         }
+        for s in &submeshes {
+            let fits = |start: u32, count: u32, len: usize| {
+                u64::from(start) + u64::from(count) <= len as u64
+            };
+            if !fits(s.start_index, s.index_count, indices.len())
+                || !fits(s.start_vertex, s.vertex_count, vertex_count)
+            {
+                return Err(MessiahError::Malformed(format!(
+                    "submesh {}+{} indices, {}+{} vertices runs past the {} and {} there are",
+                    s.start_index,
+                    s.index_count,
+                    s.start_vertex,
+                    s.vertex_count,
+                    indices.len(),
+                    vertex_count
+                )));
+            }
+        }
         if positions.as_ref().is_some_and(|p| p.len() != vertex_count) {
             return Err(MessiahError::Malformed(
                 "position count does not match".into(),
@@ -292,7 +310,7 @@ fn read_plain(
                             .collect::<Vec<_>>(),
                     );
                 }
-                (b'T', 2, kind) if uvs.is_none() => {
+                (b'T', 2, kind @ (b'F' | b'H')) if uvs.is_none() => {
                     let read = |v: &[u8], o: usize| {
                         if kind == b'H' {
                             f16_at(v, o)

@@ -676,3 +676,20 @@ fn security_argb_mip_of_the_wrong_size_is_an_error() {
     let (pixels, w, h) = BlpFile::from_bytes(data).unwrap().get_pixels(0).unwrap();
     assert_eq!(pixels.len(), (w * h * 4) as usize);
 }
+
+/// One DXT1 block for an 8192 x 8192 mip: refused before a 256 MiB buffer
+/// is made for it.
+#[test]
+fn security_dxt_mip_with_far_fewer_blocks_than_its_size_is_an_error() {
+    let data = make_blp2_dxt(8192, 8192, 0, 0, vec![0u8; 8]);
+    let blp = BlpFile::from_bytes(data).unwrap();
+    assert!(matches!(blp.get_pixels(0), Err(BlpError::DataTooShort)));
+}
+
+/// A 6 x 6 DXT1 mip takes four blocks, partial ones included.
+#[test]
+fn a_dxt_mip_with_all_its_blocks_decodes() {
+    let data = make_blp2_dxt(6, 6, 0, 0, vec![0u8; 4 * 8]);
+    let blp = BlpFile::from_bytes(data).unwrap();
+    assert_eq!(blp.get_pixels(0).unwrap().0.len(), 6 * 6 * 4);
+}

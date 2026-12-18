@@ -4,7 +4,9 @@ use crate::element::{parse_elements, Element, ElementValue};
 use crate::error::Result;
 use crate::file_info::{parse_file_info, FileInfo};
 use crate::header::{parse_header, Header};
-use crate::section::{load_section, parse_section_info, Section, SECTION_INFO_SIZE};
+use crate::section::{
+    load_section, parse_section_info, stated_total_fits, Section, SECTION_INFO_SIZE,
+};
 
 /// A fully-loaded Granny3D file: header, file info, decompressed
 /// sections, parsed element tree.
@@ -39,6 +41,7 @@ impl GrannyFile {
         }
         let _ = cursor;
 
+        stated_total_fits(&section_infos)?;
         let mut sections = Vec::with_capacity(section_infos.len());
         for info in section_infos {
             sections.push(load_section(bytes, info, header.endian)?);
