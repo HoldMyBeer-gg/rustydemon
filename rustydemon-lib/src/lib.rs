@@ -61,7 +61,7 @@
 
 pub mod archive_index;
 pub mod blte;
-mod bounds;
+pub mod bounds;
 #[cfg(feature = "cdn")]
 pub mod cdn;
 pub mod config;

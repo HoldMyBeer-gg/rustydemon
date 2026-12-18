@@ -162,8 +162,7 @@ fn worn_part(
     let m2 = M2Lite::parse(&bytes)?;
     let skin_id = *m2.skin_fdids.first().ok_or("it lists no skin file")?;
     let skin_bytes = fetch(skin_id).ok_or_else(|| missing("skin file", skin_id))?;
-    let skin = Skin::wow_read(&mut Cursor::new(skin_bytes.as_slice()), SkinVersion::V3)
-        .map_err(|e| format!("its skin could not be read: {e}"))?;
+    let skin = read_skin(&skin_bytes).map_err(|e| format!("its skin could not be read: {e}"))?;
     let materials: Vec<MeshMaterial> = m2
         .texture_types
         .iter()
@@ -205,6 +204,31 @@ fn worn_part(
 
 const NO_MESH: &str = "\n\nThis model has no mesh to draw. Spell effects made only of \
                        particles and camera paths are stored as M2 files too.";
+
+/// Which .anim files to read: one per sequence that wants one, the first
+/// the model lists for it. A model's list can name the same sequence any
+/// number of times, and every name would be a read from the archive.
+fn anim_files_to_fetch(
+    wanted: &[(u16, u16)],
+    listed: Vec<(u16, u16, u32)>,
+) -> Vec<((u16, u16), u32)> {
+    let wanted: std::collections::HashSet<(u16, u16)> = wanted.iter().copied().collect();
+    let mut taken = std::collections::HashSet::new();
+    listed
+        .into_iter()
+        .filter(|&(id, variation, fdid)| {
+            fdid != 0 && wanted.contains(&(id, variation)) && taken.insert((id, variation))
+        })
+        .map(|(id, variation, fdid)| ((id, variation), fdid))
+        .collect()
+}
+
+/// Read a skin file, once every list its header names is known to fit in
+/// it: the reader makes room for each list by the count alone.
+fn read_skin(bytes: &[u8]) -> Result<Skin, String> {
+    rustydemon_lib::bounds::skin_lists_fit(bytes)?;
+    Skin::wow_read(&mut Cursor::new(bytes), SkinVersion::V3).map_err(|e| e.to_string())
+}
 
 fn looks_like_m2(data: &[u8]) -> bool {
     data.len() >= 4 && (&data[..4] == b"MD20" || &data[..4] == b"MD21")
@@ -296,8 +320,7 @@ impl PreviewPlugin for M2Preview {
             return out;
         };
 
-        let mut skin_reader = Cursor::new(skin_bytes.as_slice());
-        let skin = match Skin::wow_read(&mut skin_reader, SkinVersion::V3) {
+        let skin = match read_skin(&skin_bytes) {
             Ok(s) => s,
             Err(e) => {
                 text.push_str(&format!("\n\nSKIN parse failed: {e}"));
@@ -514,11 +537,11 @@ impl PreviewPlugin for M2Preview {
             .filter(|s| !s.stored_in_model() && !s.is_alias())
             .map(|s| (s.id, s.variation))
             .collect();
-        let anim_files: HashMap<(u16, u16), Vec<u8>> = super::m2_anim::anim_files(data)
-            .into_iter()
-            .filter(|(id, variation, fdid)| *fdid != 0 && wanted.contains(&(*id, *variation)))
-            .filter_map(|(id, variation, fdid)| Some(((id, variation), (siblings.by_fdid)(fdid)?)))
-            .collect();
+        let anim_files: HashMap<(u16, u16), Vec<u8>> =
+            anim_files_to_fetch(&wanted, super::m2_anim::anim_files(data))
+                .into_iter()
+                .filter_map(|(key, fdid)| Some((key, (siblings.by_fdid)(fdid)?)))
+                .collect();
         let external = wanted.len();
         let missing = wanted
             .iter()
@@ -760,5 +783,31 @@ mod tests {
         let len = u32::from_le_bytes(chunked[4..8].try_into().unwrap()) as usize;
         let text = build_without_skin(&chunked[..8 + len]);
         assert!(text.contains("lists no skin file"), "{text}");
+    }
+
+    #[test]
+    fn a_skin_whose_lists_do_not_fit_its_file_is_refused_before_it_is_read() {
+        // A skin header naming two billion indices, in a 60-byte file.
+        let mut skin = b"SKIN".to_vec();
+        skin.extend(0x7FFF_FFFFu32.to_le_bytes());
+        skin.extend(0u32.to_le_bytes());
+        skin.resize(60, 0);
+        assert!(read_skin(&skin).is_err());
+        // The same header with nothing in it reads.
+        let mut empty = b"SKIN".to_vec();
+        empty.resize(60, 0);
+        assert!(read_skin(&empty).is_ok());
+    }
+
+    #[test]
+    fn each_wanted_anim_file_is_fetched_once_however_often_it_is_listed() {
+        let listed = vec![(1, 0, 10); 100_000]
+            .into_iter()
+            .chain([(2, 0, 20), (3, 0, 0), (4, 0, 40)])
+            .collect();
+        assert_eq!(
+            anim_files_to_fetch(&[(1, 0), (2, 0), (3, 0)], listed),
+            [((1, 0), 10), ((2, 0), 20)]
+        );
     }
 }

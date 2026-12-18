@@ -36,6 +36,11 @@ pub enum BlpError {
     #[error("mipmap data too short for declared image dimensions")]
     DataTooShort,
 
+    /// A mip decoded to a different number of pixels than the image's
+    /// width and height call for.
+    #[error("mipmap decodes to {got} bytes, and the image needs {want}")]
+    WrongSize { got: usize, want: usize },
+
     /// The declared image dimensions (`width × height × 4`) would exceed the
     /// 256 MiB allocation ceiling, or the multiplication overflows `usize`.
     #[error("image dimensions too large")]

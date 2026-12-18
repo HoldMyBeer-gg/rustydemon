@@ -663,3 +663,16 @@ fn dxt_mip_cut_short_keeps_its_first_blocks() {
     let (pixels, w, h) = blp.get_pixels(0).unwrap();
     assert_eq!(pixels.len(), (w * h * 4) as usize);
 }
+
+/// egui asserts that a picture has exactly width x height pixels, so the
+/// decoder must never hand back more or fewer.
+#[test]
+fn security_argb_mip_of_the_wrong_size_is_an_error() {
+    // A 4 x 4 image is 64 bytes; this mip holds 8.
+    let data = make_blp2_argb8888(4, 4, vec![0xFFu8; 8]);
+    let blp = BlpFile::from_bytes(data).unwrap();
+    assert!(blp.get_pixels(0).is_err());
+    let data = make_blp2_argb8888(4, 4, vec![0xFFu8; 64]);
+    let (pixels, w, h) = BlpFile::from_bytes(data).unwrap().get_pixels(0).unwrap();
+    assert_eq!(pixels.len(), (w * h * 4) as usize);
+}

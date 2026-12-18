@@ -54,6 +54,12 @@ const SECTION_HEADER_SIZE: usize = 40;
 const FIELD_STORAGE_SIZE: usize = 24;
 /// Header flag: records vary in size and are found through an offset map.
 const FLAG_VARIABLE_RECORDS: u16 = 1;
+/// Values a table may make per byte of file. One-bit plain arrays make
+/// eight per record byte; copies and pallet arrays make more only when a
+/// file repeats itself without end.
+const VALUES_PER_BYTE: usize = 16;
+/// Values every table may make whatever its size.
+const SPARE_VALUES: usize = 1 << 20;
 
 /// How a field's value is stored.
 #[derive(Clone, Copy)]
@@ -294,6 +300,20 @@ impl Table {
         let mut records_seen = 0usize;
 
         let mut rows: Vec<Row> = Vec::new();
+        // Values made, against what a real table of this size makes: a pallet
+        // array or a copied row repeats values the file stores once.
+        let mut room = file
+            .0
+            .len()
+            .saturating_mul(VALUES_PER_BYTE)
+            .saturating_add(SPARE_VALUES);
+        let mut spend = |values: usize| match room.checked_sub(values) {
+            Some(left) => {
+                room = left;
+                Ok(())
+            }
+            None => Err("the table asks for more values than its size allows".to_string()),
+        };
         for section in 0..section_count {
             let s = sections_at + section * SECTION_HEADER_SIZE;
             let key = file.u64(s)?;
@@ -316,6 +336,11 @@ impl Table {
 
             let first_record = records_seen;
             records_seen = records_seen.checked_add(count)?;
+            if records_seen > record_total {
+                return Some(Err(format!(
+                    "sections hold more records than the {record_total} the table says it has"
+                )));
+            }
             if !text.is_empty() {
                 strings
                     .extend_from_slice(file.slice(at.checked_add(records.len())?, strings_size)?);
@@ -367,6 +392,9 @@ impl Table {
                         };
                     }
                 }
+                if let Err(e) = spend(fields.iter().map(Vec::len).sum()) {
+                    return Some(Err(e));
+                }
                 rows.push(Row {
                     id,
                     parent: parents.get(r).copied().unwrap_or(0),
@@ -383,6 +411,9 @@ impl Table {
             for c in 0..copy_count {
                 let (new, source) = (copies.u32(c * 8)?, copies.u32(c * 8 + 4)?);
                 if let Some(row) = place_of.get(&source).map(|&at| &rows[at]) {
+                    if let Err(e) = spend(row.fields.iter().map(Vec::len).sum()) {
+                        return Some(Err(e));
+                    }
                     let (parent, fields) = (row.parent, row.fields.clone());
                     place_of.entry(new).or_insert(rows.len());
                     rows.push(Row {
@@ -869,6 +900,36 @@ pub(crate) mod tests {
             Table::parse(&f, &[1]).is_ok(),
             "unread columns do not matter"
         );
+    }
+
+    #[test]
+    fn sections_that_all_point_at_the_same_records_are_an_error() {
+        // One section of 10,000 records, then 20,000 more section headers
+        // that name those same records: 200 million rows from a table that
+        // says it holds 10,000.
+        let empty = || Section {
+            key: 0,
+            records: vec![],
+            ids: vec![],
+            copies: vec![],
+            parents: vec![],
+            strings: vec![],
+        };
+        let mut sections = vec![Section {
+            records: vec![record(1, 2, 0, 0, 0); 10_000],
+            ..empty()
+        }];
+        sections.extend((0..20_000).map(|_| empty()));
+        let mut f = file(0, &sections);
+        let headers_at = 4 + 4 + 128 + 9 * 4 + 4 + 7 * 4;
+        let first = f[headers_at + 8..headers_at + 16].to_vec();
+        for i in 1..=20_000 {
+            let h = headers_at + i * 40;
+            f[h + 8..h + 16].copy_from_slice(&first);
+        }
+        let began = std::time::Instant::now();
+        assert!(Table::parse(&f, &[1]).is_err());
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     }
 
     #[test]

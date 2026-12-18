@@ -192,6 +192,17 @@ pub struct MeshBatch {
     pub blend: Blend,
 }
 
+impl MeshBatch {
+    /// The indices this batch draws, when all of them are in a buffer of
+    /// `len`. Batches come from the file and may name indices that are not
+    /// there.
+    pub fn range_in(&self, len: usize) -> Option<std::ops::Range<usize>> {
+        let start = self.start_index as usize;
+        let end = start.checked_add(self.index_count as usize)?;
+        (end <= len).then_some(start..end)
+    }
+}
+
 /// How a batch is laid over what is already drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Blend {
@@ -484,10 +495,11 @@ pub fn encode_obj_with_materials(
         } else {
             format!("material_{bi}")
         };
+        let Some(range) = batch.range_in(mesh.indices.len()) else {
+            continue;
+        };
         let _ = writeln!(s, "usemtl {mat_name}");
-        let start = batch.start_index as usize;
-        let end = start + batch.index_count as usize;
-        let tri_indices = &mesh.indices[start..end];
+        let tri_indices = &mesh.indices[range];
         for tri in tri_indices.as_chunks::<3>().0 {
             let (a, b, c) = (tri[0] + 1, tri[1] + 1, tri[2] + 1);
             if has_uvs {
@@ -510,4 +522,48 @@ pub fn encode_png(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
         .write_image(pixels, w, h, image::ExtendedColorType::Rgba8)
         .map_err(|e| format!("png encode: {e}"))?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod batch_bounds_tests {
+    use super::*;
+
+    fn triangle_with(batch: MeshBatch) -> Mesh3dCpu {
+        Mesh3dCpu {
+            positions: vec![[0.0; 3]; 3],
+            uvs: vec![],
+            indices: vec![0, 1, 2],
+            bbox_min: [0.0; 3],
+            bbox_max: [1.0; 3],
+            batches: vec![batch],
+            materials: vec![],
+        }
+    }
+
+    fn batch(start_index: u32, index_count: u32) -> MeshBatch {
+        MeshBatch {
+            start_index,
+            index_count,
+            material_id: 0,
+            blend: Blend::Opaque,
+        }
+    }
+
+    #[test]
+    fn a_batch_names_its_indices_only_when_they_are_there() {
+        assert_eq!(batch(0, 3).range_in(3), Some(0..3));
+        assert_eq!(batch(1, 3).range_in(3), None);
+        assert_eq!(batch(u32::MAX, 2).range_in(3), None);
+    }
+
+    #[test]
+    fn a_batch_past_the_index_buffer_is_left_out_of_the_obj_export() {
+        let dir = std::env::temp_dir().join(format!("rd-obj-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let got =
+            encode_obj_with_materials(&triangle_with(batch(2, 3_000_000)), &dir.join("m.obj"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let obj = String::from_utf8(got.unwrap()).unwrap();
+        assert!(!obj.contains("\nf "), "{obj}");
+    }
 }

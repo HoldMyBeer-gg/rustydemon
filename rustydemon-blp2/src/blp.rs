@@ -252,6 +252,14 @@ impl BlpFile {
 
         let raw = self.mip_data(level)?;
         let pixels = self.decode(w, h, raw)?;
+        // Callers (egui above all) take the picture as exactly w x h: a mip
+        // that decodes to any other size is not this picture.
+        if pixels.len() != byte_count {
+            return Err(BlpError::WrongSize {
+                got: pixels.len(),
+                want: byte_count,
+            });
+        }
 
         Ok((pixels, w, h))
     }
