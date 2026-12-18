@@ -888,14 +888,21 @@ fn extract_formulas(data: &[u8]) -> Vec<Formula> {
         if formulas.len() >= MAX_FORMULAS {
             break;
         }
-        // The text is its printable run: searching on for a NUL could take
-        // in the rest of the file, once for every run.
-        if s.len() > MAX_FORMULA_TEXT {
+        // The text runs to its NUL through line breaks and tabs (one D4
+        // power has "SF_2\r\nSF_2"). Any other byte ends it, and so does
+        // the cap: searching on for a NUL could take in the rest of the
+        // file, once for every run.
+        let window = &data[*offset..data.len().min(*offset + MAX_FORMULA_TEXT + 1)];
+        let len = window
+            .iter()
+            .position(|&b| !((32..127).contains(&b) || b"\r\n\t".contains(&b)))
+            .unwrap_or(window.len());
+        if len > MAX_FORMULA_TEXT {
             continue;
         }
-        let full_str = s.clone();
+        let full_str = String::from_utf8_lossy(&data[*offset..*offset + len]).into_owned();
 
-        let formula_end = *offset + s.len() + 1;
+        let formula_end = *offset + len + 1;
         let aligned_end = (formula_end + 3) & !3;
 
         let values = parse_typed_values(data, aligned_end);
@@ -1197,5 +1204,21 @@ mod tests {
         }
         data[text..text + (64 << 10)].fill(b'a');
         assert!(sf_values_from_formula_array(&data).is_none());
+    }
+
+    /// SMP_Spawner_AddRandomDelay_WithCloak.pow holds "SF_2\r\nSF_2".
+    #[test]
+    fn a_formula_keeps_its_line_breaks() {
+        let mut data = vec![0u8; 8];
+        data.extend_from_slice(b"SF_2\r\nSF_2\0");
+        data.extend_from_slice(&[0; 16]);
+        let formulas = extract_formulas(&data);
+        assert_eq!(formulas[0].text, "SF_2\r\nSF_2");
+    }
+
+    #[test]
+    fn a_formula_at_the_very_end_of_the_file_is_kept() {
+        let formulas = extract_formulas(b"\0\0\0\0SF_1*2");
+        assert_eq!(formulas[0].text, "SF_1*2");
     }
 }
