@@ -43,6 +43,21 @@ fn a_truncated_value_is_an_error_not_a_panic() {
     assert!(parse_db(&bytes).is_err());
 }
 
+/// A value that ran past the list or object it is in used to be read a
+/// second time, by whatever held that list.
+#[test]
+fn a_value_that_runs_past_what_holds_it_is_an_error() {
+    // A list of two bytes whose one child is a list of three.
+    let list_in_list = [0x81, 0x07, 0x81, 0x02, 0x81, 0x03, 0x86, 0x01, 0x00];
+    assert!(parse_db(&list_in_list).is_err());
+    // A list of three bytes holding a string of five.
+    let string_in_list = [0x81, 0x03, 0x87, 0x05, b'a', b'b', b'c', b'd', 0x00];
+    assert!(parse_db(&string_in_list).is_err());
+    // An object of five bytes whose field "n" is a blob of six.
+    let blob_in_object = [0x82, 0x05, 0x13, b'n', 0x00, 0x06, 1, 2, 3, 4, 5, 6];
+    assert!(parse_db(&blob_in_object).is_err());
+}
+
 // ── Table of contents wrapper ────────────────────────────────────────────────
 
 #[test]
@@ -102,6 +117,89 @@ fn a_block_that_runs_past_the_end_is_an_error() {
     let mut raw = raw_block(b"stored");
     raw.truncate(raw.len() - 2);
     assert!(unpack_blocks(&raw).is_err());
+}
+
+// ── Hostile payloads ─────────────────────────────────────────────────────────
+
+/// No block of the game unpacks to more than 64 KiB.
+#[test]
+fn a_zeros_block_bigger_than_any_block_is_an_error() {
+    assert_eq!(
+        unpack_blocks(&zero_block(0x1_0000)).unwrap().len(),
+        0x1_0000
+    );
+    assert!(unpack_blocks(&zero_block(0x1_0001)).is_err());
+    assert!(unpack_blocks(&zero_block(u32::MAX)).is_err());
+}
+
+#[test]
+fn a_zlib_block_bigger_than_any_block_is_an_error() {
+    // A megabyte of zeros packs to about a kilobyte.
+    let raw = zlib_block(&vec![0; 1 << 20]);
+    assert!(raw.len() < 2048, "{}", raw.len());
+    assert!(unpack_blocks(&raw).is_err());
+}
+
+#[test]
+fn blocks_that_unpack_past_the_payload_limit_are_an_error() {
+    let raw = zero_block(0x1_0000).repeat(4);
+    assert_eq!(unpack_blocks_up_to(&raw, 0x4_0000).unwrap().len(), 0x4_0000);
+    assert!(unpack_blocks_up_to(&raw, 0x3_FFFF).is_err());
+}
+
+/// Give a payload another size in the install's catalogue.
+fn set_cat_size(inst: &Install, sha: [u8; 20], size: u32) {
+    let path = inst.root.join("Data").join("cas.cat");
+    let mut cat = fs::read(&path).unwrap();
+    let at = cat.windows(20).position(|w| w == sha).unwrap();
+    cat[at + 24..at + 28].copy_from_slice(&size.to_le_bytes());
+    fs::write(path, cat).unwrap();
+}
+
+#[test]
+fn a_payload_shorter_than_a_block_header_is_an_error_not_a_panic() {
+    let inst = install("tiny");
+    set_cat_size(&inst, SHA_EBX, 4);
+    let a = Archive::open(&inst.root).unwrap();
+    assert!(a.read_payload_start(&SHA_EBX).is_err());
+    assert!(a.read_payload(&SHA_EBX).is_err());
+    // Finding assets by id passes over it.
+    assert_eq!(a.ebx_name(&EBX_FILE), None);
+}
+
+#[test]
+fn a_payload_said_to_run_past_its_archive_is_refused_before_it_is_read() {
+    let inst = install("pastend");
+    set_cat_size(&inst, SHA_EBX, u32::MAX);
+    let a = Archive::open(&inst.root).unwrap();
+    for err in [
+        a.read_ebx("da3/props/staff").unwrap_err(),
+        a.read_payload_start(&SHA_EBX).unwrap_err(),
+    ] {
+        assert!(matches!(err, FrostbiteError::Malformed(_)), "{err}");
+        assert!(err.to_string().contains("cas_01.cas"), "{err}");
+    }
+}
+
+#[test]
+fn a_bundle_said_to_be_bigger_than_its_superbundle_is_an_error() {
+    let inst = install("bigbundle");
+    let toc = encode(&V::Obj(vec![
+        ("cas", V::Bool(true)),
+        (
+            "bundles",
+            V::List(vec![V::Obj(vec![
+                ("id", V::Str("win32/levels/one")),
+                ("offset", V::Long(0)),
+                ("size", V::Long(1 << 40)),
+            ])]),
+        ),
+    ]));
+    let win = inst.root.join("Data").join("Win32").join("levels");
+    fs::write(win.join("one.toc"), signed_toc(&toc, None)).unwrap();
+    let err = Archive::open(&inst.root).unwrap_err();
+    assert!(matches!(err, FrostbiteError::Malformed(_)), "{err}");
+    assert!(err.to_string().contains("one.sb"), "{err}");
 }
 
 // ── A whole install ──────────────────────────────────────────────────────────

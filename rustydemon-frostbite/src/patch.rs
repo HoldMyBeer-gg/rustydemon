@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{malformed, unpack_block, Cursor, Result};
+use crate::{malformed, unpack_block, Cursor, Result, MAX_PAYLOAD};
 
 /// The `Data` folder of the patch the game would load, if the install
 /// has one.
@@ -83,6 +83,11 @@ pub fn patch_data_dir(root: &Path) -> Option<PathBuf> {
 ///
 /// What an edited block's swaps and edits leave untouched is kept.
 pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
+    apply_delta_up_to(base, delta, MAX_PAYLOAD)
+}
+
+/// [`apply_delta`], refusing a payload that comes to more than `limit`.
+pub(crate) fn apply_delta_up_to(base: &[u8], delta: &[u8], limit: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut b = Cursor { data: base, at: 0 };
     let mut d = Cursor { data: delta, at: 0 };
@@ -94,25 +99,25 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
         match step >> 28 {
             0 => {
                 for _ in 0..count {
-                    unpack_block(&mut b, &mut out)?;
+                    unpack_block(&mut b, &mut out, limit)?;
                 }
             }
             1 => {
                 block.clear();
-                unpack_block(&mut b, &mut block)?;
+                unpack_block(&mut b, &mut block, limit)?;
                 let mut from = 0;
                 for _ in 0..count {
                     let start = usize::from(u16::from_be_bytes(d.array()?));
                     let dropped = usize::from(u16::from_be_bytes(d.array()?));
                     out.extend_from_slice(stretch(&block, from, start, at)?);
-                    unpack_block(&mut d, &mut out)?;
+                    unpack_block(&mut d, &mut out, limit)?;
                     from = start + dropped;
                 }
                 out.extend_from_slice(stretch(&block, from, block.len(), at)?);
             }
             2 => {
                 block.clear();
-                unpack_block(&mut b, &mut block)?;
+                unpack_block(&mut b, &mut block, limit)?;
                 let size = usize::from(u16::from_be_bytes(d.array()?)) + 1;
                 let before = out.len();
                 let mut edits = Cursor {
@@ -135,16 +140,23 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
             }
             3 => {
                 for _ in 0..count {
-                    unpack_block(&mut d, &mut out)?;
+                    unpack_block(&mut d, &mut out, limit)?;
                 }
             }
             4 => {
                 for _ in 0..count {
                     block.clear();
-                    unpack_block(&mut b, &mut block)?;
+                    unpack_block(&mut b, &mut block, limit)?;
                 }
             }
             other => return malformed(format!("unknown patch step {other} at {at}")),
+        }
+        // What a step keeps of a base block is added without unpacking
+        // onto the payload, so the limit is checked here as well.
+        if out.len() > limit {
+            return malformed(format!(
+                "patch step at {at} takes the payload past {limit} bytes"
+            ));
         }
     }
     Ok(out)

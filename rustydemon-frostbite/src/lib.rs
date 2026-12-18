@@ -216,10 +216,11 @@ impl<'a> Cursor<'a> {
         Ok(latin1(&rest[..len]))
     }
 
-    /// The end of a sized value that starts here.
-    fn sized_end(&mut self) -> Result<usize> {
+    /// The end of a sized value that starts here, which may not lie past
+    /// `within`, the end of what holds it.
+    fn sized_end(&mut self, within: usize) -> Result<usize> {
         let size = self.leb()?;
-        match self.at.checked_add(size).filter(|&e| e <= self.data.len()) {
+        match self.at.checked_add(size).filter(|&e| e <= within) {
             Some(end) => Ok(end),
             None => malformed(format!(
                 "value of {size} bytes at {} runs past the end",
@@ -228,29 +229,45 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    fn value(&mut self, kind: u8, depth: usize) -> Result<Value> {
+    /// Refuse a child that read past `end`, the end of the list or object
+    /// it is in.  Stepping back to `end` instead would have whatever
+    /// holds that list read the same bytes again.
+    fn still_within(&self, end: usize) -> Result<()> {
+        if self.at > end {
+            return malformed(format!(
+                "value ending at {} runs past the end of what holds it, at {end}",
+                self.at
+            ));
+        }
+        Ok(())
+    }
+
+    /// Read one value of this kind.  `within` is the end of what holds it.
+    fn value(&mut self, kind: u8, depth: usize, within: usize) -> Result<Value> {
         if depth > 64 {
             return malformed("values nested too deeply");
         }
         Ok(match kind {
             // A list or object ends with a zero byte inside its size.
             0x01 => {
-                let end = self.sized_end()?;
+                let end = self.sized_end(within)?;
                 let mut items = Vec::new();
                 while self.at + 1 < end {
                     let tag = self.byte()?;
-                    items.push(self.value(tag & 0x1F, depth + 1)?);
+                    items.push(self.value(tag & 0x1F, depth + 1, end)?);
+                    self.still_within(end)?;
                 }
                 self.at = end;
                 Value::List(items)
             }
             0x02 => {
-                let end = self.sized_end()?;
+                let end = self.sized_end(within)?;
                 let mut fields = Vec::new();
                 while self.at + 1 < end {
                     let tag = self.byte()?;
                     let name = self.cstr()?;
-                    fields.push((name, self.value(tag & 0x1F, depth + 1)?));
+                    fields.push((name, self.value(tag & 0x1F, depth + 1, end)?));
+                    self.still_within(end)?;
                 }
                 self.at = end;
                 Value::Object(fields)
@@ -306,7 +323,7 @@ fn latin1(bytes: &[u8]) -> String {
 pub fn parse_db(data: &[u8]) -> Result<Value> {
     let mut c = Cursor { data, at: 0 };
     let tag = c.byte()?;
-    c.value(tag & 0x1F, 0)
+    c.value(tag & 0x1F, 0, data.len())
 }
 
 // ── Table of contents wrapper ────────────────────────────────────────────────
@@ -389,24 +406,57 @@ pub fn parse_cat(data: &[u8]) -> Result<HashMap<[u8; 20], CatEntry>> {
 ///   ...     the stored bytes
 /// ```
 pub fn unpack_blocks(raw: &[u8]) -> Result<Vec<u8>> {
+    unpack_blocks_up_to(raw, MAX_PAYLOAD)
+}
+
+/// The most a packed or zeros block may unpack to.  A block's header can
+/// claim four gigabytes; no block of the game is over 64 KiB.
+const MAX_BLOCK: usize = 0x1_0000;
+
+/// The most a payload may unpack to.  A zeros block is eight bytes that
+/// become 64 KiB, so the size of what is stored bounds nothing.  The
+/// largest payload of Dragon Age: Inquisition unpacks to 158 MB.
+pub(crate) const MAX_PAYLOAD: usize = 1 << 30;
+
+/// [`unpack_blocks`], refusing a payload that unpacks to more than `limit`.
+pub(crate) fn unpack_blocks_up_to(raw: &[u8], limit: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut c = Cursor { data: raw, at: 0 };
     while c.at < raw.len() {
-        unpack_block(&mut c, &mut out)?;
+        unpack_block(&mut c, &mut out, limit)?;
     }
     Ok(out)
 }
 
-/// Unpack the one block the cursor stands at onto the end of `out`.
-fn unpack_block(c: &mut Cursor<'_>, out: &mut Vec<u8>) -> Result<()> {
+/// Unpack the one block the cursor stands at onto the end of `out`, which
+/// may not grow past `limit`.
+fn unpack_block(c: &mut Cursor<'_>, out: &mut Vec<u8>, limit: usize) -> Result<()> {
     let at = c.at;
     let full = u32::from_be_bytes(c.array()?) as usize;
     let kind = u16::from_be_bytes(c.array()?);
     let packed = usize::from(u16::from_be_bytes(c.array()?));
+    let before = out.len();
+    // Checked before any room is made: the size is the file's word alone.
+    let fits = |len: usize, most: usize| {
+        if len > most {
+            return malformed(format!(
+                "block at {at} says it unpacks to {len} bytes, and none is over {most}"
+            ));
+        }
+        if len > limit.saturating_sub(before) {
+            return malformed(format!(
+                "block at {at} takes the payload past {limit} bytes"
+            ));
+        }
+        Ok(())
+    };
     match kind {
         0x0270 => {
-            let before = out.len();
+            fits(full, MAX_BLOCK)?;
+            // One byte more than it should give is enough to know it is
+            // wrong, without unpacking the rest.
             flate2::read::ZlibDecoder::new(c.take(packed)?)
+                .take(full as u64 + 1)
                 .read_to_end(out)
                 .map_err(|e| FrostbiteError::Decompress(e.to_string()))?;
             if out.len() - before != full {
@@ -414,22 +464,29 @@ fn unpack_block(c: &mut Cursor<'_>, out: &mut Vec<u8>) -> Result<()> {
             }
         }
         0x0970 => {
-            let before = out.len();
-            unpack_lz4(c.take(packed)?, out)?;
+            fits(full, MAX_BLOCK)?;
+            unpack_lz4(c.take(packed)?, out, full)?;
             if out.len() - before != full {
                 return malformed(format!("lz4 block at {at} is not the size it says"));
             }
         }
         0x0070 | 0x0071 => {
-            out.extend_from_slice(c.take(if packed == 0 { full } else { packed })?)
+            // As long as what is stored, so the file's own length bounds it.
+            let stored = c.take(if packed == 0 { full } else { packed })?;
+            fits(stored.len(), usize::MAX)?;
+            out.extend_from_slice(stored);
         }
-        0x0000 => out.resize(out.len() + full, 0),
+        0x0000 => {
+            fits(full, MAX_BLOCK)?;
+            out.resize(before + full, 0);
+        }
         other => return malformed(format!("unknown block kind 0x{other:04x} at {at}")),
     }
     Ok(())
 }
 
-/// Unpack one LZ4 block onto the end of `out`.  A match may reach back
+/// Unpack one LZ4 block onto the end of `out`, stopping with an error as
+/// soon as it would write more than `full` bytes.  A match may reach back
 /// only into what this block has written.
 ///
 /// ```text
@@ -440,8 +497,18 @@ fn unpack_block(c: &mut Cursor<'_>, out: &mut Vec<u8>) -> Result<()> {
 ///   ...     the literals
 ///   u16 LE  how far back the match starts (absent after the last literals)
 /// ```
-fn unpack_lz4(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
+fn unpack_lz4(src: &[u8], out: &mut Vec<u8>, full: usize) -> Result<()> {
     let start = out.len();
+    // A count runs on for as long as its bytes are 255, so one match can
+    // claim megabytes: each is checked before it is written.
+    let room = |out: &Vec<u8>, more: usize| {
+        if more > full - (out.len() - start) {
+            return malformed(format!(
+                "lz4 block unpacks to more than the {full} bytes it says"
+            ));
+        }
+        Ok(())
+    };
     let mut c = Cursor { data: src, at: 0 };
     let long = |c: &mut Cursor<'_>, mut n: usize| -> Result<usize> {
         if n == 15 {
@@ -458,6 +525,7 @@ fn unpack_lz4(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
     while c.at < src.len() {
         let token = c.byte()?;
         let literals = long(&mut c, usize::from(token >> 4))?;
+        room(out, literals)?;
         out.extend_from_slice(c.take(literals)?);
         if c.at == src.len() {
             break;
@@ -467,6 +535,7 @@ fn unpack_lz4(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
         if back == 0 || back > out.len() - start {
             return malformed(format!("lz4 match reaches {back} back at {}", c.at));
         }
+        room(out, length)?;
         // Byte by byte: a match may run into the bytes it is writing.
         for _ in 0..length {
             out.push(out[out.len() - back]);
@@ -624,7 +693,9 @@ impl Archive {
         if !in_cas || bundles.is_empty() {
             return Ok(());
         }
-        let mut sb = open_file(&toc_path.with_extension("sb"))?;
+        let sb_path = toc_path.with_extension("sb");
+        let mut sb = open_file(&sb_path)?;
+        let sb_len = sb.metadata()?.len();
         let mut buf = Vec::new();
         for b in bundles {
             let field = |name: &str| {
@@ -635,7 +706,16 @@ impl Archive {
             let (Some(offset), Some(size)) = (field("offset"), field("size")) else {
                 return malformed(format!("bundle without a place in {}", toc_path.display()));
             };
-            buf.resize(size as usize, 0);
+            // The table's word is checked against the file before any
+            // room is made for it.
+            let fits = offset.checked_add(size).is_some_and(|end| end <= sb_len);
+            let (true, Ok(size)) = (fits, usize::try_from(size)) else {
+                return malformed(format!(
+                    "bundle of {size} bytes at {offset} runs past the end of {}",
+                    sb_path.display()
+                ));
+            };
+            buf.resize(size, 0);
             sb.seek(SeekFrom::Start(offset))?;
             sb.read_exact(&mut buf)?;
             let bundle = parse_db(&buf)?;
@@ -789,7 +869,7 @@ impl Archive {
         let Some((layer, at)) = self.place(sha) else {
             return self.read_payload(sha);
         };
-        first_block(&mut open_file(&layer.archive(at))?, at)
+        OpenArchive::open(layer.archive(at))?.first_block(at)
     }
 
     /// Which layer holds a payload, and where in it.
@@ -807,11 +887,7 @@ impl Archive {
                 hex(sha)
             )));
         };
-        let mut f = open_file(&layer.archive(at))?;
-        let mut raw = vec![0; at.size as usize];
-        f.seek(SeekFrom::Start(u64::from(at.offset)))?;
-        f.read_exact(&mut raw)?;
-        Ok(raw)
+        OpenArchive::open(layer.archive(at))?.stored(at)
     }
 
     /// The name of the asset whose description has this file id.
@@ -839,11 +915,11 @@ impl Archive {
             }
             todo.sort_by_key(|(layer, at, _)| (*layer, at.archive, at.offset));
             let mut out = HashMap::with_capacity(self.ebx.len());
-            let mut open: Option<((usize, u32), fs::File)> = None;
+            let mut open: Option<((usize, u32), OpenArchive)> = None;
             for (layer, at, name) in todo {
                 let which = (layer, at.archive);
                 if open.as_ref().is_none_or(|(n, _)| *n != which) {
-                    match fs::File::open(self.layers[layer].archive(at)) {
+                    match OpenArchive::open(self.layers[layer].archive(at)) {
                         Ok(f) => open = Some((which, f)),
                         Err(_) => continue,
                     }
@@ -852,7 +928,7 @@ impl Archive {
                     continue;
                 };
                 // An asset that will not read is left out, not fatal.
-                if let Some(guid) = first_block(file, at).ok().and_then(|b| ebx::file_guid(&b)) {
+                if let Some(guid) = file.first_block(at).ok().and_then(|b| ebx::file_guid(&b)) {
                     out.entry(guid).or_insert_with(|| name.clone());
                 }
             }
@@ -967,19 +1043,67 @@ impl Layer {
     }
 }
 
-/// Read and unpack the first block of the payload at `at`.
-fn first_block(file: &mut fs::File, at: &CatEntry) -> Result<Vec<u8>> {
-    let mut head = [0u8; 8];
-    file.seek(SeekFrom::Start(u64::from(at.offset)))?;
-    file.read_exact(&mut head)?;
-    let mut stored = usize::from(u16::from_be_bytes([head[6], head[7]]));
-    if stored == 0 && matches!(head[4..6], [0x00, 0x70 | 0x71]) {
-        stored = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+/// One archive file, open, with its length.
+struct OpenArchive {
+    file: fs::File,
+    len: u64,
+    path: PathBuf,
+}
+
+impl OpenArchive {
+    fn open(path: PathBuf) -> Result<Self> {
+        let file = open_file(&path)?;
+        let len = file.metadata()?.len();
+        Ok(OpenArchive { file, len, path })
     }
-    let mut raw = head.to_vec();
-    raw.resize((8 + stored).min(at.size as usize), 0);
-    file.read_exact(&mut raw[8..])?;
-    unpack_blocks(&raw)
+
+    /// Refuse a catalogue entry that does not lie inside this file.  The
+    /// catalogue's size is trusted to make room only after this.
+    fn holds(&self, at: &CatEntry) -> Result<()> {
+        if u64::from(at.offset) + u64::from(at.size) > self.len {
+            return malformed(format!(
+                "payload of {} bytes at {} runs past the end of {}",
+                at.size,
+                at.offset,
+                self.path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// The payload at `at` as the archive keeps it, still packed.
+    fn stored(&mut self, at: &CatEntry) -> Result<Vec<u8>> {
+        self.holds(at)?;
+        let mut raw = vec![0; at.size as usize];
+        self.file.seek(SeekFrom::Start(u64::from(at.offset)))?;
+        self.file.read_exact(&mut raw)?;
+        Ok(raw)
+    }
+
+    /// Read and unpack the first block of the payload at `at`.
+    fn first_block(&mut self, at: &CatEntry) -> Result<Vec<u8>> {
+        self.holds(at)?;
+        let mut head = [0u8; 8];
+        if (at.size as usize) < head.len() {
+            return malformed(format!(
+                "payload of {} bytes at {} in {} is shorter than a block's header",
+                at.size,
+                at.offset,
+                self.path.display()
+            ));
+        }
+        self.file.seek(SeekFrom::Start(u64::from(at.offset)))?;
+        self.file.read_exact(&mut head)?;
+        let mut stored = usize::from(u16::from_be_bytes([head[6], head[7]]));
+        if stored == 0 && matches!(head[4..6], [0x00, 0x70 | 0x71]) {
+            stored = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        }
+        let mut raw = head.to_vec();
+        // No more than the payload, which is known to lie in the file.
+        raw.resize(stored.saturating_add(8).min(at.size as usize), 0);
+        self.file.read_exact(&mut raw[8..])?;
+        unpack_blocks(&raw)
+    }
 }
 
 /// One line of [`Archive::files`].

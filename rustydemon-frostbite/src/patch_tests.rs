@@ -4,7 +4,7 @@
 use std::fs;
 
 use crate::fixture::*;
-use crate::patch::{apply_delta, patch_data_dir};
+use crate::patch::{apply_delta, apply_delta_up_to, patch_data_dir};
 use crate::{unpack_blocks, Archive};
 
 // ── Blocks a patch uses that the base game does not ──────────────────────────
@@ -41,6 +41,16 @@ fn an_lz4_block_of_the_wrong_size_is_an_error() {
 fn an_lz4_match_reaching_before_the_start_is_an_error_not_a_panic() {
     let packed = [0x10, b'a', 0x09, 0x00, 0x00];
     assert!(unpack_blocks(&lz4_block(6, &packed)).is_err());
+}
+
+#[test]
+fn an_lz4_block_bigger_than_any_block_is_an_error() {
+    // One literal, then a match that copies it 69,999 times: the count is
+    // 15, then 274 bytes of 255 and one of 110, and four more.
+    let mut packed = vec![0x1F, b'a', 0x01, 0x00];
+    packed.extend([255; 274]);
+    packed.push(110);
+    assert!(unpack_blocks(&lz4_block(70_000, &packed)).is_err());
 }
 
 #[test]
@@ -112,6 +122,19 @@ fn a_change_that_asks_for_more_base_than_there_is_is_an_error_not_a_panic() {
     delta.extend(raw_block(b"x"));
     assert!(apply_delta(&base(), &delta).is_err());
     assert!(apply_delta(&base(), &[0x20, 0, 0, 9, 0]).is_err());
+}
+
+/// A step that takes one base block whole adds to the payload without
+/// unpacking onto it, so the limit is kept there too.
+#[test]
+fn a_change_that_grows_past_the_payload_limit_is_an_error() {
+    let base = zero_block(0x1_0000).repeat(4);
+    let delta = delta_step(1, 0).repeat(4);
+    assert_eq!(
+        apply_delta_up_to(&base, &delta, 0x4_0000).unwrap().len(),
+        0x4_0000
+    );
+    assert!(apply_delta_up_to(&base, &delta, 0x3_FFFF).is_err());
 }
 
 // ── Which folder is the patch ────────────────────────────────────────────────
