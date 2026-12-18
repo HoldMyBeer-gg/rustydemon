@@ -23,6 +23,56 @@ pub(crate) fn stated_count(
     })
 }
 
+/// Whether every list a WoW `.skin` file's header names fits in the file.
+///
+/// The skin reader in `wow-alchemy-m2` makes room for each list by its count
+/// alone, so this has to hold before a skin is handed to it.
+pub fn skin_lists_fit(bytes: &[u8]) -> Result<(), String> {
+    // After the four-byte magic: (count, offset) pairs, each with the size of
+    // one item: indices, triangles, bone indices, submeshes, batches; then
+    // the largest bone count, then the shadow batches.
+    const LISTS: [(usize, usize); 6] = [(4, 2), (12, 2), (20, 4), (28, 48), (36, 24), (48, 12)];
+    for (at, size) in LISTS {
+        let pair = at
+            .checked_add(8)
+            .and_then(|end| bytes.get(at..end))
+            .ok_or("the skin file is too short for its header")?;
+        let word = |i: usize| {
+            u32::from_le_bytes([pair[i], pair[i + 1], pair[i + 2], pair[i + 3]]) as usize
+        };
+        let (count, offset) = (word(0), word(4));
+        let fits = count
+            .checked_mul(size)
+            .and_then(|len| offset.checked_add(len))
+            .is_some_and(|end| end <= bytes.len());
+        if !fits {
+            return Err(format!(
+                "the skin lists {count} items at {offset}, past the end of its {} bytes",
+                bytes.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod skin_tests {
+    use super::skin_lists_fit;
+
+    #[test]
+    fn a_skin_whose_lists_do_not_fit_its_file_is_refused() {
+        // A header naming two billion indices, in a 60-byte file.
+        let mut skin = b"SKIN".to_vec();
+        skin.extend(0x7FFF_FFFFu32.to_le_bytes());
+        skin.resize(60, 0);
+        assert!(skin_lists_fit(&skin).is_err());
+        assert!(skin_lists_fit(b"SKIN").is_err());
+        let mut empty = b"SKIN".to_vec();
+        empty.resize(60, 0);
+        assert!(skin_lists_fit(&empty).is_ok());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::stated_count;

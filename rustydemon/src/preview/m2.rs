@@ -162,8 +162,8 @@ fn worn_part(
     let m2 = M2Lite::parse(&bytes)?;
     let skin_id = *m2.skin_fdids.first().ok_or("it lists no skin file")?;
     let skin_bytes = fetch(skin_id).ok_or_else(|| missing("skin file", skin_id))?;
-    let skin = Skin::wow_read(&mut Cursor::new(skin_bytes.as_slice()), SkinVersion::V3)
-        .map_err(|e| format!("its skin could not be read: {e}"))?;
+    let skin =
+        read_skin(&skin_bytes).map_err(|e| format!("its skin could not be read: {e}"))?;
     let materials: Vec<MeshMaterial> = m2
         .texture_types
         .iter()
@@ -205,6 +205,13 @@ fn worn_part(
 
 const NO_MESH: &str = "\n\nThis model has no mesh to draw. Spell effects made only of \
                        particles and camera paths are stored as M2 files too.";
+
+/// Read a skin file, once every list its header names is known to fit in
+/// it: the reader makes room for each list by the count alone.
+fn read_skin(bytes: &[u8]) -> Result<Skin, String> {
+    rustydemon_lib::bounds::skin_lists_fit(bytes)?;
+    Skin::wow_read(&mut Cursor::new(bytes), SkinVersion::V3).map_err(|e| e.to_string())
+}
 
 fn looks_like_m2(data: &[u8]) -> bool {
     data.len() >= 4 && (&data[..4] == b"MD20" || &data[..4] == b"MD21")
@@ -296,8 +303,7 @@ impl PreviewPlugin for M2Preview {
             return out;
         };
 
-        let mut skin_reader = Cursor::new(skin_bytes.as_slice());
-        let skin = match Skin::wow_read(&mut skin_reader, SkinVersion::V3) {
+        let skin = match read_skin(&skin_bytes) {
             Ok(s) => s,
             Err(e) => {
                 text.push_str(&format!("\n\nSKIN parse failed: {e}"));
@@ -761,4 +767,19 @@ mod tests {
         let text = build_without_skin(&chunked[..8 + len]);
         assert!(text.contains("lists no skin file"), "{text}");
     }
+
+    #[test]
+    fn a_skin_whose_lists_do_not_fit_its_file_is_refused_before_it_is_read() {
+        // A skin header naming two billion indices, in a 60-byte file.
+        let mut skin = b"SKIN".to_vec();
+        skin.extend(0x7FFF_FFFFu32.to_le_bytes());
+        skin.extend(0u32.to_le_bytes());
+        skin.resize(60, 0);
+        assert!(read_skin(&skin).is_err());
+        // The same header with nothing in it reads.
+        let mut empty = b"SKIN".to_vec();
+        empty.resize(60, 0);
+        assert!(read_skin(&empty).is_ok());
+    }
+
 }
