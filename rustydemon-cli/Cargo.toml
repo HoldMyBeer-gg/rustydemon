@@ -13,8 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 rustydemon-lib  = { path = "../rustydemon-lib", version = "0.9.3", features = ["cdn"] }
-rustydemon-blp2 = { path = "../rustydemon-blp2" }
-rustydemon-gr2  = { path = "../rustydemon-gr2" }
+rustydemon-blp2 = { version = "0.9.3", path = "../rustydemon-blp2" }
+rustydemon-gr2  = { version = "0.9.3", path = "../rustydemon-gr2" }
 wow-wmo          = "0.6.4"
 wow-alchemy-m2   = "0.2.0"
 wow-alchemy-data = "0.2.0"
