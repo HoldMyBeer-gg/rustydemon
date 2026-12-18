@@ -1082,5 +1082,4 @@ mod tests {
         huge.height = 100_000;
         assert_eq!(compose(&huge, &|_| None), None);
     }
-
 }

@@ -202,7 +202,10 @@ pub fn clips(data: &[u8], anim: &dyn Fn(u16, u16) -> Option<Vec<u8>>) -> Result<
                 None => continue,
             }
         };
-        spend(&mut room, bone_count.saturating_mul(std::mem::size_of::<BoneKeys>()))?;
+        spend(
+            &mut room,
+            bone_count.saturating_mul(std::mem::size_of::<BoneKeys>()),
+        )?;
         let mut keys = vec![BoneKeys::default(); bone_count];
         for (bi, bone) in bones.as_chunks::<BONE_SIZE>().0.iter().enumerate() {
             for (k, (at, item)) in TRACKS.iter().enumerate() {

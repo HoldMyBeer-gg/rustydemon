@@ -560,7 +560,8 @@ mod batch_bounds_tests {
     fn a_batch_past_the_index_buffer_is_left_out_of_the_obj_export() {
         let dir = std::env::temp_dir().join(format!("rd-obj-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let got = encode_obj_with_materials(&triangle_with(batch(2, 3_000_000)), &dir.join("m.obj"));
+        let got =
+            encode_obj_with_materials(&triangle_with(batch(2, 3_000_000)), &dir.join("m.obj"));
         std::fs::remove_dir_all(&dir).unwrap();
         let obj = String::from_utf8(got.unwrap()).unwrap();
         assert!(!obj.contains("\nf "), "{obj}");

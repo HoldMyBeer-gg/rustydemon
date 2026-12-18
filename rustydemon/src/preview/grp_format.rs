@@ -712,5 +712,4 @@ pub(crate) mod tests {
         let _ = Grp::parse(&data);
         assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
     }
-
 }

@@ -162,8 +162,7 @@ fn worn_part(
     let m2 = M2Lite::parse(&bytes)?;
     let skin_id = *m2.skin_fdids.first().ok_or("it lists no skin file")?;
     let skin_bytes = fetch(skin_id).ok_or_else(|| missing("skin file", skin_id))?;
-    let skin =
-        read_skin(&skin_bytes).map_err(|e| format!("its skin could not be read: {e}"))?;
+    let skin = read_skin(&skin_bytes).map_err(|e| format!("its skin could not be read: {e}"))?;
     let materials: Vec<MeshMaterial> = m2
         .texture_types
         .iter()
@@ -800,7 +799,6 @@ mod tests {
         assert!(read_skin(&empty).is_ok());
     }
 
-
     #[test]
     fn each_wanted_anim_file_is_fetched_once_however_often_it_is_listed() {
         let listed = vec![(1, 0, 10); 100_000]
@@ -812,5 +810,4 @@ mod tests {
             [((1, 0), 10), ((2, 0), 20)]
         );
     }
-
 }

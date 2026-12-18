@@ -300,9 +300,13 @@ impl Table {
         let mut records_seen = 0usize;
 
         let mut rows: Vec<Row> = Vec::new();
-        // Values made, against what the file could honestly hold: a pallet
+        // Values made, against what a real table of this size makes: a pallet
         // array or a copied row repeats values the file stores once.
-        let mut room = file.0.len().saturating_mul(VALUES_PER_BYTE).saturating_add(SPARE_VALUES);
+        let mut room = file
+            .0
+            .len()
+            .saturating_mul(VALUES_PER_BYTE)
+            .saturating_add(SPARE_VALUES);
         let mut spend = |values: usize| match room.checked_sub(values) {
             Some(left) => {
                 room = left;
