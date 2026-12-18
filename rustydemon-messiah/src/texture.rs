@@ -42,6 +42,9 @@ pub struct Texture {
     pub mips: Vec<Mip>,
 }
 
+/// The format every texture seen so far uses.
+const BC7: u8 = 0x19;
+
 impl Texture {
     pub fn parse(data: &[u8]) -> Result<Self, MessiahError> {
         if !looks_like_texture(data) {
@@ -76,6 +79,15 @@ impl Texture {
                     )))
                 }
             };
+            // BC7 takes 16 bytes per 4 x 4 block: a mip with less is not
+            // its size, and readers size their buffers from that.
+            let needed = (w.div_ceil(4) as usize) * (h.div_ceil(4) as usize) * 16;
+            if format == BC7 && pixels.len() < needed {
+                return Err(MessiahError::Malformed(format!(
+                    "BC7 mip {w}x{h} needs {needed} bytes and holds {}",
+                    pixels.len()
+                )));
+            }
             if pixels.len() != data_size {
                 return Err(MessiahError::Malformed(format!(
                     "mip {w}x{h} holds {} bytes, header says {data_size}",
