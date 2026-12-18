@@ -362,10 +362,16 @@ impl BlpFile {
             DxtFlags::Dxt1
         };
 
-        // A mip cut short keeps the blocks it has, but one with no whole
-        // block has nothing to show and is not worth an image-sized buffer.
-        let block = if flag == DxtFlags::Dxt1 { 8 } else { 16 };
-        if w != 0 && h != 0 && data.len() < block {
+        // A mip holds one block per 4 x 4 pixels, partial ones included.
+        // One cut short keeps the blocks it has, as SereniaBLPLib does, but
+        // only while it holds an eighth of them: the image-sized buffer is
+        // then at most 64 times the bytes the file gave.
+        let block: usize = if flag == DxtFlags::Dxt1 { 8 } else { 16 };
+        let wanted = (w.div_ceil(4) as usize)
+            .checked_mul(h.div_ceil(4) as usize)
+            .and_then(|n| n.checked_mul(block))
+            .ok_or(BlpError::ImageTooLarge)?;
+        if wanted != 0 && (data.len() < block || data.len().saturating_mul(8) < wanted) {
             return Err(BlpError::DataTooShort);
         }
 
