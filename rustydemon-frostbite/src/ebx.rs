@@ -38,6 +38,8 @@
 //! An instance aligned to four bytes counts its field offsets, and its
 //! size, from eight bytes before where it starts.
 
+use std::cell::Cell;
+
 use crate::{malformed, FrostbiteError};
 
 #[cfg(test)]
@@ -51,6 +53,15 @@ const MAGIC_SWAPPED: [u8; 4] = [0x0F, 0xB2, 0xD1, 0xCE];
 const HEADER_LEN: usize = 64;
 /// Deeper than any asset nests; past it the file is taken as bad.
 const MAX_DEPTH: usize = 64;
+/// What one value is counted as against a file's allowance, on top of the
+/// text it carries: about what it takes in memory.
+const VALUE_COST: usize = 64;
+/// How many bytes of values a file may make for each byte of its own.
+/// Types can name each other, and many fields can share one string, so
+/// without a ceiling a small file could describe more than memory holds.
+/// The fullest file in Dragon Age: Inquisition, an array of single bytes,
+/// spends 64.
+const ALLOWANCE_PER_BYTE: usize = 512;
 
 /// A pointer to an instance in another file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +242,8 @@ struct Layout<'a> {
     instance_count: usize,
     strings_at: usize,
     arrays_at: usize,
+    /// What is left of the file's allowance; see [`ALLOWANCE_PER_BYTE`].
+    allowance: Cell<usize>,
 }
 
 fn name_hash(name: &[u8]) -> u32 {
@@ -260,8 +273,20 @@ impl Layout<'_> {
         }
     }
 
+    /// Take `cost` from the file's allowance, or refuse when it is spent.
+    fn spend(&self, cost: usize) -> Result<()> {
+        match self.allowance.get().checked_sub(cost) {
+            Some(left) => {
+                self.allowance.set(left);
+                Ok(())
+            }
+            None => malformed("asset description holds more than a file its size can"),
+        }
+    }
+
     fn object(&self, type_index: usize, at: usize, depth: usize) -> Result<Object> {
         let t = self.type_at(type_index)?;
+        self.spend(t.name.len())?;
         let mut fields = Vec::new();
         self.fill(t, at, depth, &mut fields)?;
         Ok(Object {
@@ -280,12 +305,18 @@ impl Layout<'_> {
         if depth > MAX_DEPTH {
             return malformed("asset description nests too deeply");
         }
+        // A base class makes no value of its own, so it is counted here.
+        self.spend(VALUE_COST)?;
         for f in self.fields_of(t)? {
             if f.name == "$" {
                 // The base class shares this object's start.
                 self.fill(self.type_at(f.refers)?, at, depth + 1, out)?;
             } else {
-                let value = self.value(f, at + f.offset as usize, depth + 1)?;
+                let Some(field_at) = at.checked_add(f.offset as usize) else {
+                    return malformed(format!("field {} lies past any file's end", f.name));
+                };
+                let value = self.value(f, field_at, depth + 1)?;
+                self.spend(f.name.len())?;
                 out.push((f.name.clone(), value));
             }
         }
@@ -307,6 +338,10 @@ impl Layout<'_> {
     }
 
     fn value(&self, f: &Field, at: usize, depth: usize) -> Result<Value> {
+        if depth > MAX_DEPTH {
+            return malformed("asset description nests too deeply");
+        }
+        self.spend(VALUE_COST)?;
         let r = &self.r;
         Ok(match f.kind {
             0x00 | 0x02 => Value::Object(self.object(f.refers, at, depth)?),
@@ -338,12 +373,20 @@ impl Layout<'_> {
                     return malformed(format!("array type {} has no member", array_type.name));
                 };
                 let size = self.size(member)?;
-                let base = self.arrays_at + offset;
-                // Refuse a count the file cannot hold before making room for it.
+                if size == 0 && count > 0 {
+                    // Nothing in the file would bound how many there are.
+                    return malformed(format!("array {which} holds {count} elements of no size"));
+                }
+                let Some(base) = self.arrays_at.checked_add(offset) else {
+                    return malformed(format!("array {which} lies past any file's end"));
+                };
+                // Refuse a count the file cannot hold before reading any.
                 r.slice(base, count.saturating_mul(size))?;
-                let mut items = Vec::with_capacity(count);
+                // Room is made as the elements read, never from the count.
+                let mut items = Vec::new();
                 for i in 0..count {
-                    items.push(self.value(member, base + i * size, depth)?);
+                    // An array inside an array is a level deeper.
+                    items.push(self.value(member, base + i * size, depth + 1)?);
                 }
                 Value::Array(items)
             }
@@ -352,10 +395,13 @@ impl Layout<'_> {
                 if offset == u32::MAX {
                     Value::String(String::new())
                 } else {
-                    let start = self.strings_at + offset as usize;
+                    let start = self.strings_at.saturating_add(offset as usize);
                     let rest = r.data.get(start..).unwrap_or(&[]);
                     match rest.iter().position(|&b| b == 0) {
-                        Some(len) => Value::String(latin1(&rest[..len])),
+                        Some(len) => {
+                            self.spend(len)?;
+                            Value::String(latin1(&rest[..len]))
+                        }
                         None => return malformed(format!("string at {start} never ends")),
                     }
                 }
@@ -367,7 +413,10 @@ impl Layout<'_> {
                     .iter()
                     .find(|e| e.offset as i32 == v);
                 match named {
-                    Some(e) => Value::Enum(e.name.clone()),
+                    Some(e) => {
+                        self.spend(e.name.len())?;
+                        Value::Enum(e.name.clone())
+                    }
                     None => Value::EnumNumber(v),
                 }
             }
@@ -482,17 +531,24 @@ impl Ebx {
             instance_count: runs.iter().map(|(_, n)| n).sum(),
             strings_at,
             arrays_at: payload_at.saturating_add(payload_len),
+            allowance: Cell::new(raw.len().saturating_mul(ALLOWANCE_PER_BYTE)),
         };
 
         // Find where each instance sits, then read them: a reference may
         // point forward.
-        let mut placed = Vec::with_capacity(layout.instance_count);
+        // Room is made as they are found, never from the counts: a run can
+        // claim 65,535 instances of a type that takes no bytes.
+        let mut placed = Vec::new();
         let mut at = payload_at;
         for (run, &(type_index, count)) in runs.iter().enumerate() {
             let t = layout.type_at(type_index)?;
             let shift = if t.align == 4 { 8 } else { 0 };
             for _ in 0..count {
-                at = at.next_multiple_of(t.align);
+                layout.spend(VALUE_COST)?;
+                let Some(aligned) = at.checked_next_multiple_of(t.align) else {
+                    return malformed("instance lies past any file's end");
+                };
+                at = aligned;
                 let mut guid = None;
                 if run < runs_with_ids {
                     guid = Some(layout.r.array(at)?);
@@ -501,8 +557,11 @@ impl Ebx {
                 let Some(origin) = at.checked_sub(shift) else {
                     return malformed("instance starts before the file does");
                 };
+                // The whole instance has to lie in the file.
+                let len = t.size.max(shift);
+                layout.r.slice(origin, len)?;
                 placed.push((guid, type_index, origin));
-                at = origin + t.size.max(shift);
+                at = origin + len;
             }
         }
         let instances = placed

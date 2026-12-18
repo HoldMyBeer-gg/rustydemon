@@ -156,25 +156,64 @@ fn an_array_of_itself_is_an_error_not_a_stack_overflow() {
     assert!(matches!(got, Ok(Err(_))));
 }
 
-#[test]
-fn types_that_each_hold_two_of_the_next_stop_soon() {
-    // Sixty levels of two fields each: 2^60 objects if nothing stops it.
-    let names: Vec<&'static str> = (0..61)
+/// Sixty types, each with two fields of the next type under these names,
+/// and a last type of one number: 2^60 of it if nothing stops the reader.
+fn doubling(names: [&'static str; 2]) -> (Vec<EbxField>, Vec<EbxType>) {
+    let type_names: Vec<&'static str> = (0..61)
         .map(|i| &*Box::leak(format!("T{i}").into_boxed_str()))
         .collect();
     let mut fields = vec![];
     let mut types = vec![];
     for i in 0..60u16 {
-        fields.push(("a", 0x00, i + 1, 0));
-        fields.push(("b", 0x00, i + 1, 0));
-        types.push((names[i as usize], u32::from(i) * 2, 2, 4, 4));
+        fields.push((names[0], 0x00, i + 1, 0));
+        fields.push((names[1], 0x00, i + 1, 0));
+        types.push((type_names[i as usize], u32::from(i) * 2, 2, 4, 4));
     }
     fields.push(("v", 0x10, 0, 0));
-    types.push((names[60], 120, 1, 4, 4));
+    types.push((type_names[60], 120, 1, 4, 4));
+    (fields, types)
+}
+
+#[test]
+fn types_that_each_hold_two_of_the_next_stop_soon() {
+    let (fields, types) = doubling(["a", "b"]);
     let began = std::time::Instant::now();
     let got = parse_small(one_instance(&fields, &types, &[]));
     assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     assert!(matches!(got, Ok(Err(_))));
+}
+
+/// A base class makes no value of its own, so counting values alone would
+/// not stop this one.
+#[test]
+fn base_classes_that_each_carry_two_of_the_next_stop_soon() {
+    let (fields, types) = doubling(["$", "$"]);
+    let began = std::time::Instant::now();
+    let got = parse_small(one_instance(&fields, &types, &[]));
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    assert!(matches!(got, Ok(Err(_))));
+}
+
+#[test]
+fn many_values_reading_one_long_string_are_an_error() {
+    // Twenty thousand strings, each the same fifty thousand bytes: a
+    // gigabyte of text from a file of 130 KiB.
+    let fields = [("A", 0x04, 1, 0), ("member", 0x07, 0, 0)];
+    let types = [("Holder", 0, 1, 8, 8), ("String-Array", 1, 1, 4, 4)];
+    let mut strings = vec![b's'; 50_000];
+    strings.resize(50_016, 0);
+    let raw = ebx_file(&EbxParts {
+        imports: &[],
+        fields: &fields,
+        types: &types,
+        runs: &[(0, 1)],
+        runs_with_ids: 0,
+        arrays: &[(0, 20_000, 1)],
+        strings: &strings,
+        payload: &[0; 16],
+        array_data: &[0; 80_000],
+    });
+    assert!(matches!(parse_small(raw), Ok(Err(_))));
 }
 
 #[test]
