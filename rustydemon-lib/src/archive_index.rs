@@ -244,8 +244,10 @@ fn parse_entries(
         )));
     }
 
+    // The footer's count is a hint: room is made for no more entries
+    // than the pages can hold.
     let mut entries =
-        Vec::with_capacity(footer.element_count as usize + page_count.saturating_mul(2));
+        Vec::with_capacity((footer.element_count as usize).min(pages_total / footer.item_length));
 
     for page_idx in 0..page_count {
         let page_start = page_idx * footer.page_length;
@@ -565,5 +567,18 @@ mod tests {
         assert_eq!(read_be_uint(&[0xFF; 8], 8), 0xFFFF_FFFF_FFFF_FFFF);
         // width > slice length: take what's available
         assert_eq!(read_be_uint(&[0xAB], 1), 0xAB);
+    }
+
+    /// The footer's count is only a hint. A file that claims more entries
+    /// than it has room for must not have them reserved.
+    #[test]
+    fn a_count_the_file_cannot_hold_reserves_nothing_extra() {
+        let page = synth_page(&[synth_entry([0xAA; 16], 1, 2)], 4096);
+        let footer = synth_footer(4, 4, 4, 16, 0x0400_0000);
+        let data = synth_archive_index(&[page], 4096, footer);
+
+        let (_, entries) = parse_bytes(&data).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries.capacity() <= 4096, "{}", entries.capacity());
     }
 }

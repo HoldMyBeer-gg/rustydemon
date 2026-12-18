@@ -178,3 +178,35 @@ fn directory_without_mpkinfo_is_not_an_archive() {
     assert!(MpkArchive::open(&dir).is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// LZ4 grows its input 255 times at most, so a stated size beyond that is
+/// refused before a buffer of that size is asked for.
+#[test]
+fn a_stated_size_the_payload_cannot_reach_is_refused() {
+    for stored in [
+        b"ZZZ4\xff\xff\xff\xff\x00\x00\x00\x00".to_vec(),
+        b"CCCCZZZ4\xff\xff\xff\xff\x00\x00\x00\x00".to_vec(),
+    ] {
+        let err = decode_payload(&stored).unwrap_err().to_string();
+        assert!(err.contains("cannot hold"), "{err}");
+    }
+}
+
+/// A match longer than what is still wanted is cut to it, so the buffer
+/// never grows past the stated size.
+#[test]
+fn a_match_is_not_copied_past_the_stated_size() {
+    // Stated size 5. One literal 'a', then a match at offset 1 whose
+    // length is 15 + 255 * 4000 + 4.
+    let mut stored = b"CCCCZZZ4".to_vec();
+    stored.extend(5u32.to_le_bytes());
+    stored.push(0x1F);
+    stored.push(b'a');
+    stored.extend([1, 0]);
+    stored.extend(std::iter::repeat_n(255u8, 4000));
+    stored.push(0);
+
+    let out = decode_payload(&stored).unwrap();
+    assert_eq!(out, b"aaaaa");
+    assert!(out.capacity() < 4096, "{} bytes were kept", out.capacity());
+}

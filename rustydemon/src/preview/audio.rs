@@ -1,8 +1,8 @@
-//! Audio file preview plugin (WAV / MP3 / OGG).
+//! Audio file preview plugin (WAV / MP3 / OGG / FLAC).
 //!
 //! Parses just enough of each format's header to show format, sample rate,
-//! channels, bit depth, and approximate duration. No playback: egui has no
-//! audio pipeline, and adding one would pull in a heavy dep (rodio, cpal).
+//! channels, bit depth, and approximate duration. Playback is in
+//! [`crate::audio`].
 
 use super::{PreviewOutput, PreviewPlugin};
 
@@ -18,11 +18,7 @@ impl PreviewPlugin for AudioPreview {
     }
 
     fn can_preview(&self, filename: &str, data: &[u8]) -> bool {
-        let lower = filename.to_ascii_lowercase();
-        if !(lower.ends_with(".wav") || lower.ends_with(".mp3") || lower.ends_with(".ogg")) {
-            return false;
-        }
-        data.len() >= 4
+        crate::audio::is_audio_filename(filename) && data.len() >= 4
     }
 
     fn build(
@@ -41,6 +37,8 @@ impl PreviewPlugin for AudioPreview {
             parse_mp3(data)
         } else if lower.ends_with(".ogg") {
             parse_ogg(data)
+        } else if lower.ends_with(".flac") {
+            parse_flac(data)
         } else {
             None
         };
@@ -226,6 +224,36 @@ fn parse_mp3(data: &[u8]) -> Option<String> {
     ))
 }
 
+// ── FLAC ────────────────────────────────────────────────────────────────────
+//
+// "fLaC", then metadata blocks: type (u8, top bit marks the last one) and
+// length (u24 BE). The first is always the stream description, type 0. After
+// ten bytes of block and frame sizes it packs, big endian, the sample rate
+// (20 bits), channels - 1 (3), bits - 1 (5) and the sample count (36, zero
+// when the encoder did not know it).
+
+fn parse_flac(data: &[u8]) -> Option<String> {
+    let rest = data.strip_prefix(b"fLaC")?;
+    if rest.first()? & 0x7F != 0 {
+        return None;
+    }
+    let packed = u64::from_be_bytes(rest.get(14..22)?.try_into().ok()?);
+    let sample_rate = packed >> 44;
+    let channels = ((packed >> 41) & 0x7) + 1;
+    let bits = ((packed >> 36) & 0x1F) + 1;
+    let samples = packed & 0xF_FFFF_FFFF;
+    if sample_rate == 0 {
+        return None;
+    }
+
+    let mut out = format!("FLAC\n{sample_rate} Hz  {channels} ch  {bits}-bit");
+    if samples > 0 {
+        let seconds = samples as f64 / sample_rate as f64;
+        out.push_str(&format!("\nDuration: {seconds:.2}s"));
+    }
+    Some(out)
+}
+
 // ── OGG Vorbis ──────────────────────────────────────────────────────────────
 //
 // First page is "OggS" + version + header_type + granule + serial + seqno +
@@ -255,4 +283,54 @@ fn parse_ogg(data: &[u8]) -> Option<String> {
         out.push_str(&format!("  ~{} kbps", bitrate_nom / 1000));
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEREO: &[u8] = include_bytes!("../testdata/tone_16bit.flac");
+    const MONO: &[u8] = include_bytes!("../testdata/tone_24bit.flac");
+
+    #[test]
+    fn flac_files_are_described() {
+        assert!(AudioPreview.can_preview("Sound/Click.FLAC", STEREO));
+        assert_eq!(
+            parse_flac(STEREO).as_deref(),
+            Some("FLAC\n22050 Hz  2 ch  16-bit\nDuration: 0.10s")
+        );
+        assert_eq!(
+            parse_flac(MONO).as_deref(),
+            Some("FLAC\n48000 Hz  1 ch  24-bit\nDuration: 0.10s")
+        );
+    }
+
+    /// An encoder that did not know the length writes zero.
+    #[test]
+    fn a_flac_of_unknown_length_has_no_duration() {
+        let mut data = STEREO.to_vec();
+        data[21] &= 0xF0;
+        data[22..26].fill(0);
+        assert_eq!(
+            parse_flac(&data).as_deref(),
+            Some("FLAC\n22050 Hz  2 ch  16-bit")
+        );
+    }
+
+    #[test]
+    fn a_bad_flac_header_is_refused() {
+        for cut in 0..26 {
+            assert_eq!(parse_flac(&STEREO[..cut]), None, "cut at {cut}");
+        }
+        assert_eq!(parse_flac(&[0; 64]), None);
+        // The stream description must be the first block.
+        let mut data = STEREO.to_vec();
+        data[4] = 4;
+        assert_eq!(parse_flac(&data), None);
+        // A rate of zero, which would also divide by zero.
+        let mut data = STEREO.to_vec();
+        data[18..20].fill(0);
+        data[20] &= 0x0F;
+        assert_eq!(parse_flac(&data), None);
+    }
 }

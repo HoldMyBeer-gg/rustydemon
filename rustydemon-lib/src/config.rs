@@ -480,9 +480,6 @@ impl CascConfig {
         let data_folder_ref = &data_folder;
         let config_dir = base_path.join(data_folder_ref).join("config");
         let open_config = |key: &str| -> Result<std::fs::File, CascError> {
-            if key.len() < 4 {
-                return Err(CascError::Config(format!("config key too short: {key}")));
-            }
             let path = config_dir.join(&key[..2]).join(&key[2..4]).join(key);
             if path.is_file() {
                 return std::fs::File::open(&path).map_err(|e| {
@@ -537,6 +534,7 @@ impl CascConfig {
             })
             .ok_or_else(|| CascError::Config("BuildKey missing from .build.info".into()))?
             .to_lowercase();
+        require_config_key("BuildKey", &build_key)?;
 
         let build = KeyValueConfig::from_reader(open_config(&build_key)?)?;
 
@@ -546,6 +544,7 @@ impl CascConfig {
             .or_else(|| build_info.rows().first()?.get("CDNKey").map(String::as_str))
             .ok_or_else(|| CascError::Config("CDNKey missing from .build.info".into()))?
             .to_lowercase();
+        require_config_key("CDNKey", &cdn_key)?;
 
         let cdn = KeyValueConfig::from_reader(open_config(&cdn_key)?)?;
 
@@ -792,6 +791,24 @@ impl CascConfig {
     }
 }
 
+/// Whether `key` is a config key: 32 hex digits, the MD5 of the file it
+/// names. A key is used as a file name and in a URL, so nothing else is
+/// let through.
+pub(crate) fn is_config_key(key: &str) -> bool {
+    Md5Hash::from_hex(key).is_some()
+}
+
+/// Refuse a `.build.info` value that is not a config key.
+fn require_config_key(field: &str, key: &str) -> Result<(), CascError> {
+    if is_config_key(key) {
+        Ok(())
+    } else {
+        Err(CascError::Config(format!(
+            "{field} in .build.info is not a 32-digit hash: {key:?}"
+        )))
+    }
+}
+
 /// Case-insensitive directory lookup: return the on-disk name of a
 /// subdirectory in `base` whose lowercase matches `expected.to_lowercase()`.
 ///
@@ -999,5 +1016,37 @@ mod static_install_tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(config.unwrap().product, "fenris");
         assert_eq!(products, vec!["fenris".to_owned()]);
+    }
+}
+
+#[cfg(test)]
+mod config_key_tests {
+    use super::CascConfig;
+    use std::fs;
+
+    /// The keys in `.build.info` name a file to open and a file to
+    /// download, so anything that is not a hash is refused.
+    #[test]
+    fn a_build_key_that_is_a_path_is_refused() {
+        let dir = std::env::temp_dir().join(format!("rd-cfg-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Data")).unwrap();
+        let outside = dir.join("outside.txt");
+        fs::write(&outside, "root = 00\n").unwrap();
+        let key = outside.to_string_lossy();
+        fs::write(
+            dir.join(".build.info"),
+            format!("Product!STRING:0|BuildKey!HEX:16|CDNKey!HEX:16\nwow|{key}|{key}\n"),
+        )
+        .unwrap();
+
+        let loaded = CascConfig::load_local(&dir, "wow");
+        fs::remove_dir_all(&dir).unwrap();
+
+        let Err(err) = loaded else {
+            panic!("a path was taken as a config key");
+        };
+        let err = err.to_string();
+        assert!(err.contains("BuildKey"), "{err}");
     }
 }

@@ -354,6 +354,13 @@ impl BlpFile {
             DxtFlags::Dxt1
         };
 
+        // A mip cut short keeps the blocks it has, but one with no whole
+        // block has nothing to show and is not worth an image-sized buffer.
+        let block = if flag == DxtFlags::Dxt1 { 8 } else { 16 };
+        if w != 0 && h != 0 && data.len() < block {
+            return Err(BlpError::DataTooShort);
+        }
+
         dxt::decompress_image(w, h, data, flag).ok_or(BlpError::ImageTooLarge)
     }
 }

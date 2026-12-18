@@ -61,12 +61,14 @@
 
 pub mod archive_index;
 pub mod blte;
+mod bounds;
 #[cfg(feature = "cdn")]
 pub mod cdn;
 pub mod config;
 pub mod encoding;
 pub mod entry;
 pub mod error;
+pub mod export_path;
 pub mod game;
 pub mod handler;
 pub mod jenkins96;
@@ -86,6 +88,7 @@ pub use blte::PartialDecode;
 pub use config::CascConfig;
 pub use entry::{CascFile, CascFolder};
 pub use error::CascError;
+pub use export_path::export_path;
 pub use game::GameType;
 pub use handler::{prepare_listfile, CascHandler, PreparedLoad};
 pub use jenkins96::jenkins96;

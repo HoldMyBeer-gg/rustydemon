@@ -1,6 +1,12 @@
 pub(crate) mod a11y;
 mod about;
 mod egg;
+mod keynav;
+#[cfg(test)]
+mod keynav_tests;
+pub(crate) mod listing;
+#[cfg(test)]
+mod listing_tests;
 mod menu;
 pub(crate) mod model_window;
 pub(crate) mod preview;
@@ -97,6 +103,11 @@ fn draw_panels(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
                 Some(tree::TreeClick::Folder(path)) => {
                     app.browsed_folder = Some(path);
                     app.search_results.clear();
+                    // Enter goes into the folder; a click or Space shows it
+                    // and leaves the keyboard in the tree.
+                    if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        keynav::enter(ctx, keynav::Column::Files, keynav::Goal::Open);
+                    }
                 }
                 None => {}
             }
@@ -143,6 +154,7 @@ fn search_box(ui: &mut egui::Ui, text: &mut String) -> egui::Response {
 fn toolbar(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     let response = search_box(ui, &mut app.search_text);
     if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        keynav::prefer(ui.ctx(), keynav::Column::Files);
         app.run_search();
     }
 

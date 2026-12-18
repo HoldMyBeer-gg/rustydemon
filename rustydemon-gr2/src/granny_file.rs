@@ -4,7 +4,7 @@ use crate::element::{parse_elements, Element, ElementValue};
 use crate::error::Result;
 use crate::file_info::{parse_file_info, FileInfo};
 use crate::header::{parse_header, Header};
-use crate::section::{load_section, parse_section_info, Section};
+use crate::section::{load_section, parse_section_info, Section, SECTION_INFO_SIZE};
 
 /// A fully-loaded Granny3D file: header, file info, decompressed
 /// sections, parsed element tree.
@@ -30,7 +30,8 @@ impl GrannyFile {
         let (file_info, next) = parse_file_info(bytes, cursor, header.endian)?;
         cursor = next;
 
-        let mut section_infos = Vec::with_capacity(file_info.sector_count as usize);
+        let mut section_infos =
+            Vec::with_capacity(sector_room(file_info.sector_count, bytes.len(), cursor));
         for _ in 0..file_info.sector_count {
             let (info, next) = parse_section_info(bytes, cursor, header.endian)?;
             section_infos.push(info);
@@ -164,5 +165,40 @@ fn count_by_name<F: FnMut(&str, &ElementValue)>(elements: &[Element], f: &mut F)
             }
             _ => {}
         }
+    }
+}
+
+/// How many sector headers to keep room for: the stated count, or as many
+/// as fit between `at` and the end of the file if that is fewer.
+fn sector_room(stated: u32, len: usize, at: usize) -> usize {
+    let fit = len.saturating_sub(at) / SECTION_INFO_SIZE;
+    usize::try_from(stated).map_or(fit, |n| n.min(fit))
+}
+
+#[cfg(test)]
+mod hostile_count_tests {
+    use super::*;
+
+    /// A header and file-info block naming `sectors` sectors, with none behind them.
+    fn file(sectors: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 72];
+        b[..16].copy_from_slice(&crate::header::MAGIC_LE64_F7);
+        b[16..20].copy_from_slice(&72u32.to_le_bytes());
+        b[20..24].copy_from_slice(&7u32.to_le_bytes());
+        b[32 + 12..32 + 16].copy_from_slice(&40u32.to_le_bytes());
+        b[32 + 16..32 + 20].copy_from_slice(&sectors.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn more_sectors_than_the_file_holds_is_an_error() {
+        assert!(GrannyFile::from_bytes(&file(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn room_is_kept_only_for_sectors_the_file_can_hold() {
+        assert_eq!(sector_room(u32::MAX, 72, 72), 0);
+        assert_eq!(sector_room(u32::MAX, 72 + 100, 72), 2);
+        assert_eq!(sector_room(1, 72 + 100, 72), 1);
     }
 }

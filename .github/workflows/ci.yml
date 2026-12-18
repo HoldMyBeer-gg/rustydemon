@@ -107,6 +107,41 @@ jobs:
           -A clippy::redundant_closure_for_method_calls
           -A clippy::cloned_instead_of_copied
 
+  # ── Linux with sound ────────────────────────────────────────────────────────
+  # The Linux download is built with the `audio` feature, which the jobs above
+  # leave out. It needs a system package, so it is a job of its own: a package
+  # mirror that does not answer fails this one and no other.
+  linux-sound:
+    name: Linux build with sound
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the ALSA development package
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+      - name: Clippy
+        run: >
+          cargo clippy
+          -p rustydemon
+          --features audio
+          --all-targets
+          --
+          -D warnings
+          -A clippy::manual_let_else
+          -A clippy::map_unwrap_or
+          -A clippy::redundant_closure_for_method_calls
+          -A clippy::cloned_instead_of_copied
+      - run: cargo test -p rustydemon --features audio
+      - run: cargo build -p rustydemon --features audio
+      - run: scripts/check-linux-sound.sh target/debug/rustydemon
+
   # ── AUR recipe tooling ──────────────────────────────────────────────────────
   # The release workflow rewrites packaging/aur/rustydemon-bin with
   # scripts/aur-bump.sh. This checks that script, and that the committed
@@ -120,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo package -p rustydemon-blp2 -p rustydemon-gr2 -p rustydemon-mpk -p rustydemon-messiah -p rustydemon-lib
+      - run: cargo package -p rustydemon-blp2 -p rustydemon-gr2 -p rustydemon-mpk -p rustydemon-mdx -p rustydemon-messiah -p rustydemon-lib
       # The LICENSE must travel in each tarball, named by license-file.
       - run: scripts/check-crate-license.sh
 

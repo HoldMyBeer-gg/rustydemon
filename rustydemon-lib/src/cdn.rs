@@ -190,9 +190,9 @@ impl CdnFetcher {
     /// Uses the `config/` CDN prefix instead of the `data/` prefix used by
     /// [`Self::fetch`].
     pub fn fetch_config_key(&self, key: &str, cache_dir: &Path) -> Result<Vec<u8>, CascError> {
-        if key.len() < 4 {
+        if !crate::config::is_config_key(key) {
             return Err(CascError::Config(format!(
-                "CdnFetcher: config key too short: {key}"
+                "CdnFetcher: config key is not a 32-digit hash: {key:?}"
             )));
         }
         let ab = &key[..2];
@@ -310,6 +310,26 @@ pub(crate) mod tests {
         let cache = std::env::temp_dir().join(format!("rd-cdn-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&cache);
         CdnFetcher::new(vec![host], "tpr/wow".into(), cache).unwrap()
+    }
+
+    /// A config key becomes a file name and part of a URL. One that is
+    /// not a hash is refused before anything is asked for or written.
+    #[test]
+    fn a_config_key_that_is_a_path_is_never_fetched_or_written() {
+        // Left unjoined: once fixed, no request ever reaches it.
+        let (host, _server) = serve_once("200 OK", b"written by the server".to_vec());
+        let fetcher = fetcher(host, "pathkey");
+        let cache = fetcher.cache_dir.join("config");
+        let target = std::env::temp_dir().join(format!("rd-cdn-escaped-{}", std::process::id()));
+        let _ = fs::remove_file(&target);
+
+        let got = fetcher.fetch_config_key(&target.to_string_lossy(), &cache);
+        let written = target.exists();
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_dir_all(&fetcher.cache_dir);
+
+        assert!(!written, "the key was used as a path");
+        assert!(got.is_err());
     }
 
     fn in_archive() -> CdnArchiveLocation {

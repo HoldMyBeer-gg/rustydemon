@@ -1,4 +1,5 @@
 use crate::app::CascExplorerApp;
+use crate::ui::keynav::{Column, Goal, Rows};
 use crate::ui::theme::{self, rd};
 use rustydemon_lib::SearchResult;
 
@@ -36,7 +37,7 @@ pub fn draw_results(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<Sear
     // widget is focused, so typing Ctrl+A in the search box still does
     // "select all text" inside that field instead of double-firing into
     // a select-all-results.
-    let typing = ui.ctx().egui_wants_keyboard_input();
+    let typing = ui.ctx().text_edit_focused();
     if !typing && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
         if let Some(folder_path) = &app.browsed_folder {
             if let Some(handler) = app.handler.as_ref() {
@@ -60,41 +61,45 @@ pub fn draw_results(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<Sear
         }
     }
 
-    // If we're browsing a folder, show its contents.
-    if let Some(folder_path) = &app.browsed_folder {
-        return draw_folder_contents(ui, app, folder_path.clone());
+    let mut rows = Rows::begin(ui.ctx(), Column::Files);
+    if rows.go_up() {
+        // Up one folder, onto the one just left.
+        if let Some(left) = app.browsed_folder.take() {
+            let parent = left.rsplit_once('/').map_or("", |(parent, _)| parent);
+            app.browsed_folder = Some(parent.to_owned());
+            rows.go_now(Goal::Row(folder_row_id(&left)));
+        }
     }
 
-    // Otherwise show search results.
-    draw_search_results(ui, app)
+    // If we're browsing a folder, show its contents; otherwise show search
+    // results.
+    let clicked = match app.browsed_folder.clone() {
+        Some(path) => draw_folder_contents(ui, app, &mut rows, path),
+        None => draw_search_results(ui, app, &mut rows),
+    };
+    rows.end(ui.ctx());
+    clicked
+}
+
+/// Id of the row for the folder at `path`.
+fn folder_row_id(path: &str) -> egui::Id {
+    Column::Files.row_id(("folder", path))
 }
 
 fn draw_folder_contents(
     ui: &mut egui::Ui,
     app: &mut CascExplorerApp,
+    rows: &mut Rows,
     folder_path: String,
 ) -> Option<SearchResult> {
     let handler = app.handler.as_ref()?;
     let root_folder = handler.root_folder.as_ref()?;
 
-    let folder = if folder_path.is_empty() {
-        root_folder
-    } else {
-        root_folder.navigate(&folder_path)?
-    };
-
-    // Collect subfolders and files.
-    let mut sub_names: Vec<String> = folder.folders.keys().cloned().collect();
-    sub_names.sort_unstable();
-
-    let total_files = folder.files.len();
+    let listing = app.listings.get(root_folder, &folder_path)?;
+    let sub_names = &listing.folders;
+    let total_files = listing.files.len();
     const MAX_FILES: usize = 2000;
-    let mut files: Vec<rustydemon_lib::CascFile> = if total_files > MAX_FILES {
-        folder.files.values().take(MAX_FILES).cloned().collect()
-    } else {
-        folder.files.values().cloned().collect()
-    };
-    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let files = &listing.files[..total_files.min(MAX_FILES)];
 
     let total = sub_names.len() + total_files;
     let sel_count = app.multi_selected.len();
@@ -105,7 +110,7 @@ fn draw_folder_contents(
         Some(FolderAction::ExportSelected) => app.export_selected(),
         Some(FolderAction::ExportFolder) => app.export_folder(),
         Some(FolderAction::SelectAll) => {
-            for file in &files {
+            for file in files {
                 app.multi_selected.insert(file.hash);
             }
         }
@@ -120,22 +125,27 @@ fn draw_folder_contents(
         let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
 
         // Subfolders (single click navigates).
-        for name in &sub_names {
+        for name in sub_names {
             let child_path = if folder_path.is_empty() {
                 name.clone()
             } else {
                 format!("{folder_path}/{name}")
             };
-            let resp = draw_file_row(ui, name, "(folder)", "📁", false);
-            if resp.clicked() {
+            let id = folder_row_id(&child_path);
+            let row = draw_file_row(ui, rows, id, name, "(folder)", "📁", false);
+            if row.resp.clicked() {
                 app.browsed_folder = Some(child_path);
+                // A click only shows the folder; Enter also starts on its
+                // first file.
+                let by_key = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                rows.go_next(if by_key { Goal::Open } else { Goal::First });
             }
         }
 
         // Files.
         let immortal = is_immortal(app);
         let truncated = total_files > files.len();
-        for file in &files {
+        for file in files {
             let is_multi = app.multi_selected.contains(&file.hash);
             let is_preview = app
                 .selected
@@ -150,13 +160,12 @@ fn draw_folder_contents(
                 immortal.then_some(file.name.as_str()),
             );
 
-            let resp = ui.push_id(file.hash, |ui| {
-                draw_file_row(ui, &file.name, &meta, icon, is_multi || is_preview)
-            });
-            let resp = resp.inner;
+            let id = Column::Files.row_id(("file", file.hash, &file.name));
+            let marked = is_multi || is_preview;
+            let row = draw_file_row(ui, rows, id, &file.name, &meta, icon, marked);
 
-            if resp.clicked() {
-                if ctrl_held {
+            if row.resp.clicked() || row.arrived {
+                if ctrl_held && !row.arrived {
                     if is_multi {
                         app.multi_selected.remove(&file.hash);
                     } else {
@@ -320,7 +329,11 @@ fn path_text(ui: &egui::Ui, path: &str, width: f32) -> (std::sync::Arc<egui::Gal
     (galley, cut)
 }
 
-fn draw_search_results(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<SearchResult> {
+fn draw_search_results(
+    ui: &mut egui::Ui,
+    app: &mut CascExplorerApp,
+    rows: &mut Rows,
+) -> Option<SearchResult> {
     let count = app.search_results.len();
     let sel_count = app.multi_selected.len();
 
@@ -363,7 +376,7 @@ fn draw_search_results(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<S
         let immortal = is_immortal(app);
         let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
 
-        for result in results {
+        for (i, result) in results.into_iter().enumerate() {
             let is_multi = app.multi_selected.contains(&result.hash);
             let is_preview = app
                 .selected
@@ -387,13 +400,13 @@ fn draw_search_results(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<S
                 immortal.then_some(display_name.as_str()),
             );
 
-            let resp = ui.push_id(result.hash, |ui| {
-                draw_file_row(ui, &display_name, &meta, icon, is_multi || is_preview)
-            });
-            let resp = resp.inner;
+            // By place in the list too: one file can be found more than once.
+            let id = Column::Files.row_id(("result", i, result.hash));
+            let marked = is_multi || is_preview;
+            let row = draw_file_row(ui, rows, id, &display_name, &meta, icon, marked);
 
-            if resp.clicked() {
-                if ctrl_held {
+            if row.resp.clicked() || row.arrived {
+                if ctrl_held && !row.arrived {
                     if is_multi {
                         app.multi_selected.remove(&result.hash);
                     } else {
@@ -411,20 +424,27 @@ fn draw_search_results(ui: &mut egui::Ui, app: &mut CascExplorerApp) -> Option<S
     clicked
 }
 
+struct FileRowResponse {
+    resp: egui::Response,
+    /// The arrow keys landed on the row.
+    arrived: bool,
+}
+
 /// Two-line file row: bold filename + mono metadata line.
 /// Selection paints the ember fill + 3px left stripe per the design system.
 fn draw_file_row(
     ui: &mut egui::Ui,
+    rows: &mut Rows,
+    id: egui::Id,
     name: &str,
     meta: &str,
     icon: &str,
     is_sel: bool,
-) -> egui::Response {
+) -> FileRowResponse {
     let row_h = 40.0;
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_h),
-        egui::Sense::click(),
-    );
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), row_h));
+    let keys = rows.place(ui.ctx(), id);
+    let resp = ui.interact(rect, id, keys.sense);
     // Hand-painted row: describe it so it reaches the accessibility tree.
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_sel, name));
     // The line under the name is painted too; publish it as the row's
@@ -476,7 +496,11 @@ fn draw_file_row(
         egui::FontId::monospace(10.5),
         rd::FG_MUTED,
     );
-    resp
+    rows.placed(ui, rect, &resp, 0, None);
+    FileRowResponse {
+        resp,
+        arrived: keys.arrived,
+    }
 }
 
 pub(crate) fn file_icon(name: &str) -> &'static str {
@@ -509,7 +533,9 @@ mod a11y_tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let out = crate::ui::a11y::testing::frame(&ctx, |ui| {
-            draw_file_row(ui, "core.lua", "FDID 1 · abc", "📄", false);
+            let mut rows = Rows::begin(ui.ctx(), Column::Files);
+            let id = Column::Files.row_id("row");
+            draw_file_row(ui, &mut rows, id, "core.lua", "FDID 1 · abc", "📄", false);
         });
         let names: Vec<String> = out
             .nodes
@@ -528,7 +554,17 @@ mod a11y_tests {
         ctx.enable_accesskit();
         let meta = "b76c26a981e4 · helmet, cosmetic";
         let out = crate::ui::a11y::testing::frame(&ctx, |ui| {
-            draw_file_row(ui, "Mesh_crusader_toukui.mesh", meta, "📄", false);
+            let mut rows = Rows::begin(ui.ctx(), Column::Files);
+            let id = Column::Files.row_id("row");
+            draw_file_row(
+                ui,
+                &mut rows,
+                id,
+                "Mesh_crusader_toukui.mesh",
+                meta,
+                "📄",
+                false,
+            );
         });
         let row = out
             .nodes

@@ -15,8 +15,9 @@ path = "src/main.rs"
 rustydemon-lib  = { path = "../rustydemon-lib", features = ["cdn"] }
 rustydemon-blp2 = { path = "../rustydemon-blp2" }
 rustydemon-gr2  = { path = "../rustydemon-gr2" }
-rustydemon-messiah = { version = "0.9.0", path = "../rustydemon-messiah" }
-rustydemon-frostbite = { version = "0.9.0", path = "../rustydemon-frostbite" }
+rustydemon-mdx  = { version = "0.9.3", path = "../rustydemon-mdx" }
+rustydemon-messiah = { version = "0.9.3", path = "../rustydemon-messiah" }
+rustydemon-frostbite = { version = "0.9.3", path = "../rustydemon-frostbite" }
 eframe = { version = "0.37", default-features = false, features = [
     "default_fonts",
     "wgpu",
@@ -49,7 +50,7 @@ rfd         = "0.15"
 image       = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 texture2ddecoder = "0.1"
 
-# Audio playback for .wav/.mp3/.ogg in the preview panel.
+# Audio playback for .wav/.mp3/.ogg/.flac in the preview panel.
 #
 # rodio -> cpal, which uses WASAPI on Windows, CoreAudio on macOS,
 # and ALSA on Linux.  The Linux path needs `pkg-config` + the
@@ -59,13 +60,13 @@ texture2ddecoder = "0.1"
 # and a build without it compiles a stub that says playback is not
 # built in.
 [dev-dependencies]
-rustydemon-frostbite = { version = "0.9.0", path = "../rustydemon-frostbite", features = ["fixture"] }
+rustydemon-frostbite = { version = "0.9.3", path = "../rustydemon-frostbite", features = ["fixture"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-rodio = { version = "0.19", default-features = false, features = ["mp3", "vorbis", "wav"] }
+rodio = { version = "0.19", default-features = false, features = ["flac", "mp3", "vorbis", "wav"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rodio = { version = "0.19", default-features = false, features = ["mp3", "vorbis", "wav"], optional = true }
+rodio = { version = "0.19", default-features = false, features = ["flac", "mp3", "vorbis", "wav"], optional = true }
 
 # Embeds the icon in the Windows executable (see build.rs).
 [target.'cfg(windows)'.build-dependencies]

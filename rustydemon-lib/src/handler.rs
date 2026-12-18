@@ -1194,6 +1194,19 @@ pub(crate) fn read_data_block(
         .checked_sub(DATA_HEADER_BYTES)
         .ok_or(CascError::Overflow("data block BLTE size"))?;
 
+    // The size comes from an index entry. A buffer is made for it only
+    // once the archive is known to be that long.
+    let archive_len = file.metadata()?.len();
+    if blte_offset
+        .checked_add(blte_size)
+        .is_none_or(|end| end > archive_len)
+    {
+        return Err(CascError::InvalidData(format!(
+            "data block of {size} bytes at {offset} runs past the end of {} ({archive_len} bytes)",
+            path.display()
+        )));
+    }
+
     file.seek(SeekFrom::Start(blte_offset))?;
 
     let mut buf = vec![0u8; blte_size as usize];
@@ -1797,5 +1810,35 @@ mod frostbite_tests {
             .to_string();
         assert!(message.contains("cas_01.cas"), "{message}");
         assert!(message.starts_with("I/O error"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod data_block_tests {
+    use super::*;
+
+    /// An index entry may claim any size. One that runs past the end of
+    /// its archive is refused before a buffer of that size is made.
+    #[test]
+    fn a_block_longer_than_its_archive_is_refused_before_it_is_read() {
+        let dir = std::env::temp_dir().join(format!("rd-data-block-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("data.000"), vec![0u8; 100]).unwrap();
+
+        let too_long = read_data_block(&dir, 0, 0, 0x4000_0000);
+        let past_the_end = read_data_block(&dir, 0, 90, 60);
+        let fits = read_data_block(&dir, 0, 0, 100);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(
+            matches!(too_long, Err(CascError::InvalidData(_))),
+            "{too_long:?}"
+        );
+        assert!(
+            matches!(past_the_end, Err(CascError::InvalidData(_))),
+            "{past_the_end:?}"
+        );
+        assert_eq!(fits.unwrap().len(), 70);
     }
 }

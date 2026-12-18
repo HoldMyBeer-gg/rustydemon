@@ -144,6 +144,10 @@ pub fn set_fonts(ctx: &Context, dyslexia_friendly: bool) {
 /// Install the RustyDemon visual theme on `ctx`.  Safe to call once at
 /// startup: takes immediate effect and persists across frames.
 pub fn apply(ctx: &Context) {
+    // The palette is dark only. Left to follow the desktop, egui swaps
+    // in its own light style on a light desktop and none of this applies.
+    ctx.set_theme(egui::ThemePreference::Dark);
+
     set_fonts(ctx, false);
     let mut visuals = Visuals::dark();
 
@@ -407,5 +411,30 @@ mod glyph_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod system_theme_tests {
+    use super::*;
+
+    /// The palette is dark only. A desktop set to light must not swap
+    /// in egui's light style, which leaves pale text on pale panels.
+    #[test]
+    fn a_light_desktop_keeps_the_dark_palette() {
+        let ctx = Context::default();
+        apply(&ctx);
+
+        let light_desktop = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(light_desktop, |_| {});
+        out.textures_delta.clear();
+
+        let style = ctx.global_style();
+        assert!(style.visuals.dark_mode);
+        assert_eq!(style.visuals.panel_fill, rd::BG_PANEL);
+        assert_eq!(style.text_styles[&TextStyle::Body].size, 14.0);
     }
 }

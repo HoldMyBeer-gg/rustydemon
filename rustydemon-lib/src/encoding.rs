@@ -63,12 +63,24 @@ impl EncodingHandler {
         skip_bytes(&mut r, ckey_page_count * 32)?;
 
         // ── CKey pages ─────────────────────────────────────────────────────
+        let chunk_start = r.stream_position()?;
+
+        // The page count sizes both maps and drives the loop below, so
+        // every page it counts must at least begin inside the file.
+        let end = r.seek(SeekFrom::End(0))?;
+        let last_page = (ckey_page_count as u64)
+            .saturating_sub(1)
+            .saturating_mul(CHUNK_SIZE as u64);
+        if ckey_page_count > 0 && chunk_start.saturating_add(last_page) >= end {
+            return Err(CascError::InvalidData(format!(
+                "encoding: {ckey_page_count} pages do not fit in a file of {end} bytes"
+            )));
+        }
+
         let mut ckey_map: HashMap<Md5Hash, EncodingEntry> =
             HashMap::with_capacity(ckey_page_count * 64);
         let mut ekey_to_ckey: HashMap<EKey9, Md5Hash> =
             HashMap::with_capacity(ckey_page_count * 64);
-
-        let chunk_start = r.stream_position()?;
 
         for page_idx in 0..ckey_page_count {
             let page_offset = chunk_start + (page_idx * CHUNK_SIZE) as u64;
@@ -220,4 +232,34 @@ fn read_u40_be_slice(b: &[u8]) -> u64 {
 fn skip_bytes<R: Read + Seek>(r: &mut R, n: usize) -> Result<(), CascError> {
     r.seek(SeekFrom::Current(n as i64))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod hostile_header_tests {
+    use super::EncodingHandler;
+    use std::io::Cursor;
+
+    fn header(ckey_pages: u32) -> Vec<u8> {
+        let mut h = b"EN".to_vec();
+        h.extend([1, 16, 16]); // version, key lengths
+        h.extend(4u16.to_be_bytes()); // ckey page size, KiB
+        h.extend(4u16.to_be_bytes()); // ekey page size, KiB
+        h.extend(ckey_pages.to_be_bytes());
+        h.extend(0u32.to_be_bytes()); // ekey pages
+        h.push(0);
+        h.extend(0u32.to_be_bytes()); // espec size
+        h
+    }
+
+    #[test]
+    fn more_pages_than_the_file_holds_is_an_error() {
+        assert!(EncodingHandler::from_reader(Cursor::new(header(0x0001_0000))).is_err());
+        assert!(EncodingHandler::from_reader(Cursor::new(header(u32::MAX))).is_err());
+    }
+
+    #[test]
+    fn a_table_with_no_pages_is_empty() {
+        let table = EncodingHandler::from_reader(Cursor::new(header(0))).unwrap();
+        assert_eq!(table.count(), 0);
+    }
 }

@@ -513,9 +513,14 @@ fn inspect_texture_de(data: &[u8]) -> Result<()> {
                         .try_into()
                         .unwrap(),
                 ) as usize;
-                let mip0_offset = offset_field_pos + self_rel;
-                if mip0_offset + mip0_size <= data.len() {
-                    let mip = &data[mip0_offset..mip0_offset + mip0_size];
+                let mip0_end = offset_field_pos
+                    .checked_add(self_rel)
+                    .and_then(|start| start.checked_add(mip0_size))
+                    .filter(|&end| end <= data.len());
+                if !mip_fits(width, height, mip0_size) {
+                    println!("\nMip 0 decode  SKIPPED (too few bytes for {width}x{height})");
+                } else if let Some(mip0_end) = mip0_end {
+                    let mip = &data[mip0_end - mip0_size..mip0_end];
                     let w = width as usize;
                     let h = height as usize;
                     let mut pixels = vec![0u32; w * h];
@@ -740,5 +745,42 @@ fn chunk_label(tag: &[u8; 4], size: usize) -> String {
         b"TXID" => format!("TXID: {} texture file IDs", size / 4),
         b"AFID" => format!("AFID: {} animation file IDs", size / 8),
         _ => format!("{name}: {size} bytes"),
+    }
+}
+
+/// Whether a mip of `mip_size` bytes could hold an image this large at the
+/// smallest block size, 8 bytes for every 4 by 4 pixels.
+fn mip_fits(width: u32, height: u32, mip_size: usize) -> bool {
+    let blocks = u64::from(width.div_ceil(4)).checked_mul(u64::from(height.div_ceil(4)));
+    blocks
+        .and_then(|b| b.checked_mul(8))
+        .is_some_and(|need| u64::try_from(mip_size).is_ok_and(|have| need <= have))
+}
+
+#[cfg(test)]
+mod texture_de_tests {
+    use super::*;
+
+    /// A header of 44 bytes with the given size and no pixel data.
+    fn header(width: u32, height: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 0x2C];
+        b[..4].copy_from_slice(b"<DE(");
+        b[0x08..0x0C].copy_from_slice(&width.to_le_bytes());
+        b[0x0C..0x10].copy_from_slice(&height.to_le_bytes());
+        b[0x1C..0x20].copy_from_slice(&1u32.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn a_size_the_file_cannot_back_is_reported_without_a_panic() {
+        assert!(inspect_texture_de(&header(u32::MAX, u32::MAX)).is_ok());
+    }
+
+    #[test]
+    fn a_mip_too_small_for_its_size_is_not_decoded() {
+        assert!(!mip_fits(0x10000, 0x10000, 0));
+        assert!(!mip_fits(u32::MAX, u32::MAX, 1 << 40));
+        assert!(mip_fits(4, 4, 8));
+        assert!(mip_fits(8, 8, 64));
     }
 }

@@ -955,6 +955,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3417,9 +3423,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -3861,6 +3867,7 @@ version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6006a627c1a38d37f3d3a85c6575418cfe34a5392d60a686d0071e1c8d427acb"
 dependencies = [
+ "claxon",
  "cpal",
  "hound",
  "lewton",
@@ -3923,7 +3930,7 @@ checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
 name = "rustydemon"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -3937,6 +3944,7 @@ dependencies = [
  "rustydemon-frostbite",
  "rustydemon-gr2",
  "rustydemon-lib",
+ "rustydemon-mdx",
  "rustydemon-messiah",
  "texture2ddecoder",
  "wgpu",
@@ -3948,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-blp2"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "image",
  "thiserror 2.0.18",
@@ -3956,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-cli"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3978,7 +3986,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-frostbite"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "flate2",
  "thiserror 2.0.18",
@@ -3986,14 +3994,14 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-gr2"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "rustydemon-lib"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "bitflags 2.13.2",
  "flate2",
@@ -4008,8 +4016,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustydemon-mdx"
+version = "0.9.3"
+dependencies = [
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "rustydemon-messiah"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "lz4_flex",
  "rustydemon-mpk",
@@ -4018,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-mpk"
-version = "0.9.0"
+version = "0.9.3"
 dependencies = [
  "lz4_flex",
  "md-5",
@@ -4096,9 +4111,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
