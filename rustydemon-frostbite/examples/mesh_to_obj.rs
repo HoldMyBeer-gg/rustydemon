@@ -42,8 +42,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .uvs(data)?
             .filter(|uvs| uvs.len() == positions.len())
             .unwrap_or_else(|| vec![[0.0; 2]; positions.len()]);
-        writeln!(obj, "o {}", s.name)?;
-        writeln!(obj, "usemtl {}", s.name)?;
+        let name = obj_name(&s.name);
+        writeln!(obj, "o {name}")?;
+        writeln!(obj, "usemtl {name}")?;
         for p in &positions {
             writeln!(obj, "v {} {} {}", p[0], p[1], p[2])?;
         }
@@ -51,7 +52,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             writeln!(obj, "vt {} {}", uv[0], 1.0 - uv[1])?;
         }
         for tri in lod.indices(s, data)?.as_chunks::<3>().0 {
-            let [a, b, c] = [tri[0] + base, tri[1] + base, tri[2] + base];
+            let [a, b, c] = face(*tri, base, positions.len())
+                .map_err(|bad| format!("section {name} points at vertex {bad}"))?;
             writeln!(obj, "f {a}/{a} {b}/{b} {c}/{c}")?;
         }
         println!(
@@ -60,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             positions.len(),
             s.triangles
         );
-        base += positions.len() as u32;
+        base += positions.len();
     }
     std::fs::write(out, obj)?;
     println!(
@@ -70,4 +72,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         mesh.lods.len()
     );
     Ok(())
+}
+
+/// A section's name as one word on a line of the file.
+fn obj_name(name: &str) -> String {
+    // A line break in a name would start a line of the file's own.
+    name.chars()
+        .map(|c| if c.is_control() { '_' } else { c })
+        .collect()
+}
+
+/// A triangle's corners as the file numbers them: from one, counted over
+/// every section written so far.  `Err` is a corner that is not one of
+/// the section's `vertices`.
+fn face(tri: [u32; 3], base: usize, vertices: usize) -> Result<[usize; 3], u32> {
+    if let Some(&bad) = tri.iter().find(|&&i| i as usize >= vertices) {
+        return Err(bad);
+    }
+    Ok(tri.map(|i| i as usize + base))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_count_from_one_over_the_sections_before() {
+        assert_eq!(face([0, 1, 2], 1, 3), Ok([1, 2, 3]));
+        assert_eq!(face([2, 0, 1], 11, 3), Ok([13, 11, 12]));
+    }
+
+    #[test]
+    fn a_corner_that_is_not_a_vertex_of_the_section_is_refused() {
+        assert_eq!(face([0, 3, 1], 1, 3), Err(3));
+        assert_eq!(face([0, 1, u32::MAX], 1, 3), Err(u32::MAX));
+        assert_eq!(face([0, 0, 0], 1, 0), Err(0));
+    }
+
+    #[test]
+    fn a_name_cannot_start_a_line_of_its_own() {
+        assert_eq!(obj_name("body"), "body");
+        assert_eq!(obj_name("body\nf 1 2 3"), "body_f 1 2 3");
+        assert_eq!(obj_name("a\r\0\x7fb"), "a___b");
+    }
 }
