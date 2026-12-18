@@ -120,6 +120,28 @@ fn decoded_len(what: &'static str, size: u64) -> Result<usize> {
     Ok(size as usize)
 }
 
+/// The most all of a file's sectors and fixup tables may decode to
+/// together. Each is capped at [`MAX_DECODED_BYTES`], but a file can
+/// state any number of sectors.
+const MAX_TOTAL_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Refuse a file whose sectors together state more than
+/// [`MAX_TOTAL_DECODED_BYTES`], before any of them is decoded.
+pub fn stated_total_fits(infos: &[SectionInfo]) -> Result<()> {
+    let total = infos.iter().fold(0u64, |sum, info| {
+        sum.saturating_add(u64::from(info.decompressed_length))
+            .saturating_add(u64::from(info.fixup_size).saturating_mul(POINTER_FIXUP_SIZE as u64))
+    });
+    if total > MAX_TOTAL_DECODED_BYTES {
+        return Err(GrannyError::TooLarge {
+            what: "all sectors together",
+            size: total,
+            limit: MAX_TOTAL_DECODED_BYTES,
+        });
+    }
+    Ok(())
+}
+
 /// Load a single sector: decompress the payload and parse its fixup
 /// table.  The file bytes are borrowed for decompression but the
 /// decompressed output is owned by the returned [`Section`].
@@ -340,6 +362,14 @@ mod size_limit_tests {
         let file = [0u8; 16];
         let err = load_section(&file, bitknit(u32::MAX, 0), Endian::Little).unwrap_err();
         assert!(matches!(err, GrannyError::TooLarge { .. }), "{err}");
+    }
+
+    /// Each sector under the limit, but many of them together far over.
+    #[test]
+    fn sectors_that_together_state_too_much_are_refused() {
+        assert!(stated_total_fits(&[bitknit(300 << 20, 0); 4]).is_err());
+        assert!(stated_total_fits(&[bitknit(0, 40 << 20); 4]).is_err());
+        assert!(stated_total_fits(&[bitknit(64 << 20, 1 << 16); 3]).is_ok());
     }
 
     #[test]

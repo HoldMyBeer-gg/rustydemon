@@ -108,6 +108,10 @@ fn extract_mesh(mesh_fields: &[Element]) -> Option<Mesh> {
     // TriCount stored in the first Groups entry.
     let topo_children = find_reference_children(mesh_fields, "PrimaryTopology")?;
     let indices = read_indices(topo_children)?;
+    // Indices are file integers: one past the vertices is no mesh.
+    if !indices_fit(&indices, positions.len()) {
+        return None;
+    }
 
     // Find the material_index from the first group.
     let material_index = find_elem(topo_children, "Groups")
@@ -157,6 +161,11 @@ fn groups_of<'a>(elements: &'a [Element], name: &str) -> Option<&'a [Vec<Element
         ElementValue::ArrayOfReferences(g) | ElementValue::ReferenceArray(g) => Some(g),
         _ => None,
     }
+}
+
+/// Whether every index names one of `vertices` vertices.
+fn indices_fit(indices: &[u32], vertices: usize) -> bool {
+    indices.iter().all(|&i| (i as usize) < vertices)
 }
 
 /// Read an indices array from the `PrimaryTopology` struct, handling
@@ -363,5 +372,12 @@ mod tests {
         assert_eq!(albedo_texture(&no_albedo, 0), None);
         assert_eq!(albedo_texture(&[], 0), None);
         assert_eq!(albedo_texture(&no_albedo, 5), None);
+    }
+
+    #[test]
+    fn indices_must_name_vertices_the_mesh_has() {
+        assert!(indices_fit(&[0, 1, 2], 3));
+        assert!(!indices_fit(&[0, 1, 3], 3));
+        assert!(!indices_fit(&[u32::MAX], 3));
     }
 }

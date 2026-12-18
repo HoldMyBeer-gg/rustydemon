@@ -183,12 +183,18 @@ pub fn parse_elements(
     data_offset: u32,
     type_offset: u32,
 ) -> Result<Vec<Element>> {
+    let bytes: u64 = sections.iter().map(|s| s.data.len() as u64).sum();
+    let budget = bytes
+        .saturating_mul(NODES_PER_BYTE)
+        .saturating_add(SPARE_NODES);
     let mut ctx = Ctx {
         sections,
         endian,
         bits_64,
         depth: 0,
         layouts: HashMap::new(),
+        nodes_left: budget,
+        budget,
     };
     let mut data_cursor = data_offset as usize;
     let mut out = Vec::new();
@@ -210,7 +216,18 @@ struct Ctx<'a> {
     /// Field lists already read, by type sector and offset. Every vertex
     /// of a mesh has the same one, and a mesh can have tens of thousands.
     layouts: HashMap<(u32, usize), Rc<[Field]>>,
+    /// Structs and array entries the walk may still visit. Depth alone
+    /// does not bound the work: sub-trees can be shared from level to
+    /// level, and an array entry can have no fields at all.
+    nodes_left: u64,
+    budget: u64,
 }
+
+/// Visits a walk may make per byte of the file's sectors. Real files visit
+/// fewer nodes than they have bytes.
+const NODES_PER_BYTE: u64 = 16;
+/// Visits every walk may make whatever the file's size.
+const SPARE_NODES: u64 = 1 << 20;
 
 /// One named field of a struct.
 struct Field {
@@ -219,6 +236,19 @@ struct Field {
 }
 
 impl<'a> Ctx<'a> {
+    /// Count one visit against the budget.
+    fn spend(&mut self) -> Result<()> {
+        self.nodes_left = self
+            .nodes_left
+            .checked_sub(1)
+            .ok_or(GrannyError::TooLarge {
+                what: "element tree walk",
+                size: self.budget.saturating_add(1),
+                limit: self.budget,
+            })?;
+        Ok(())
+    }
+
     /// The fields of the struct described at `type_offset`.
     fn layout(&mut self, type_sector_id: u32, type_offset: usize) -> Result<Rc<[Field]>> {
         if let Some(known) = self.layouts.get(&(type_sector_id, type_offset)) {
@@ -266,6 +296,7 @@ impl<'a> Ctx<'a> {
             return Err(GrannyError::BitknitDecode("element tree too deep"));
         }
         self.depth += 1;
+        self.spend()?;
 
         let fields = self.layout(type_sector_id, type_offset)?;
         out.reserve_exact(fields.len());
@@ -279,6 +310,7 @@ impl<'a> Ctx<'a> {
                 let mut entries =
                     Vec::with_capacity(array_room(info.array_size, sector_len, *data_cursor));
                 for _ in 0..info.array_size {
+                    self.spend()?;
                     entries.push(self.read_value(data_sector_id, data_cursor, info)?);
                 }
                 ElementValue::Array(entries)
@@ -358,6 +390,7 @@ impl<'a> Ctx<'a> {
                     if let (Some(data_ptr), Some(child_type)) = (data_ptr, info.children_ptr) {
                         let mut cursor = data_ptr.dst_offset as usize;
                         for _ in 0..size {
+                            self.spend()?;
                             let mut child = Vec::new();
                             self.walk_tree(
                                 data_ptr.dst_sector,
@@ -395,6 +428,7 @@ impl<'a> Ctx<'a> {
                         },
                     )?;
                     for i in 0..size {
+                        self.spend()?;
                         let src_off = ptr.dst_offset as usize + i as usize * ptr_size;
                         if let Some(elem_ptr) = target_sec.resolve_pointer(src_off) {
                             let mut cursor = elem_ptr.dst_offset as usize;
@@ -441,6 +475,7 @@ impl<'a> Ctx<'a> {
                 if let (Some(type_ptr), Some(data_ptr)) = (type_ptr, data_ptr) {
                     let mut cursor = data_ptr.dst_offset as usize;
                     for _ in 0..size {
+                        self.spend()?;
                         let mut child = Vec::new();
                         self.walk_tree(
                             data_ptr.dst_sector,
@@ -707,6 +742,60 @@ mod hostile_array_tests {
             data,
             pointer_table: Vec::new(),
         }
+    }
+
+    /// A sector holding `data`, with pointers `(at, to sector, to offset)`.
+    fn raw(data: Vec<u8>, fixups: &[(u32, u32, u32)]) -> Section {
+        let mut sec = sector(0, 0);
+        sec.data = data;
+        sec.pointer_table = fixups
+            .iter()
+            .map(|&(src_offset, dst_sector, dst_offset)| PointerFixup {
+                src_offset,
+                dst_sector,
+                dst_offset,
+            })
+            .collect();
+        sec
+    }
+
+    /// 32-bit type descriptors: type id, name, children, array size.
+    fn descriptor(data: &mut [u8], at: usize, type_id: u32) {
+        data[at..at + 4].copy_from_slice(&type_id.to_le_bytes());
+    }
+
+    #[test]
+    fn an_array_of_four_billion_empty_entries_is_an_error() {
+        // Type 0: one ArrayOfReference whose entries have no fields.
+        let mut types = vec![0u8; 128];
+        descriptor(&mut types, 0, 3);
+        let types = raw(types, &[(8, 0, 96)]);
+        // Data 1: the count, then a pointer to the entries.
+        let mut data = vec![0u8; 16];
+        data[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let data = raw(data, &[(4, 1, 8)]);
+        let read = parse_elements(&[types, data], Endian::Little, false, 1, 0, 0, 0);
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn sub_trees_shared_from_level_to_level_are_an_error_not_two_to_the_sixty() {
+        // Type 0: two References, both to type 0 again.
+        let mut types = vec![0u8; 128];
+        descriptor(&mut types, 0, 2);
+        descriptor(&mut types, 32, 2);
+        let types = raw(types, &[(8, 0, 0), (40, 0, 0)]);
+        // Data 1: 60 records of two pointer slots, both to the next record.
+        let records = 60u32;
+        let data = vec![0u8; (records as usize + 1) * 8];
+        let fixups: Vec<_> = (0..records)
+            .flat_map(|i| [(i * 8, 1, (i + 1) * 8), (i * 8 + 4, 1, (i + 1) * 8)])
+            .collect();
+        let data = raw(data, &fixups);
+        let began = std::time::Instant::now();
+        let read = parse_elements(&[types, data], Endian::Little, false, 1, 0, 0, 0);
+        assert!(read.is_err());
+        assert!(began.elapsed().as_secs() < 5);
     }
 
     #[test]
