@@ -22,6 +22,11 @@ const TVFS_PTE_NODE_VALUE: u32 = 0x0004;
 const TVFS_FOLDER_NODE: u32 = 0x8000_0000;
 const TVFS_FOLDER_SIZE_MASK: u32 = 0x7FFF_FFFF;
 
+/// How deep folders and mounted sub-directories may nest, counted together.
+/// Real roots go a few dozen deep; a crafted one could go on until the stack
+/// runs out.
+const MAX_FOLDER_DEPTH: usize = 512;
+
 // ── TVFS directory header ─────────────────────────────────────────────────────
 
 struct TvfsHeader {
@@ -178,12 +183,18 @@ impl TvfsRootHandler {
         let header = parse_header(&root_data)?;
 
         let mut path_buf: Vec<u8> = Vec::with_capacity(512);
+        // Each sub-directory is walked once, wherever it is mounted, so one
+        // that mounts itself or is mounted a thousand times costs no more
+        // than one mounted once.
+        let mut opened = HashSet::from([EKey9::from_full(vfs_root_ekey)]);
         handler.parse_directory_data(
             &header,
             &vfs_ekey_set,
             &vfs_ekey_map,
             opener,
             &mut path_buf,
+            &mut opened,
+            0,
         )?;
 
         // Try to load CoreTOC.dat and resolve SNO IDs to real names.
@@ -335,6 +346,7 @@ impl TvfsRootHandler {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn parse_directory_data(
         &mut self,
         header: &TvfsHeader,
@@ -342,6 +354,8 @@ impl TvfsRootHandler {
         vfs_ekey_map: &HashMap<EKey9, Md5Hash>,
         opener: &dyn FileOpener,
         path_buf: &mut Vec<u8>,
+        opened: &mut HashSet<EKey9>,
+        depth: usize,
     ) -> Result<(), CascError> {
         let mut table = &header.path_table[..];
 
@@ -356,9 +370,19 @@ impl TvfsRootHandler {
             table = &table[5..];
         }
 
-        self.parse_path_file_table(header, vfs_ekey_set, vfs_ekey_map, opener, path_buf, table)
+        self.parse_path_file_table(
+            header,
+            vfs_ekey_set,
+            vfs_ekey_map,
+            opener,
+            path_buf,
+            opened,
+            table,
+            depth,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn parse_path_file_table(
         &mut self,
         header: &TvfsHeader,
@@ -366,8 +390,15 @@ impl TvfsRootHandler {
         vfs_ekey_map: &HashMap<EKey9, Md5Hash>,
         opener: &dyn FileOpener,
         path_buf: &mut Vec<u8>,
+        opened: &mut HashSet<EKey9>,
         mut table: &[u8],
+        depth: usize,
     ) -> Result<(), CascError> {
+        if depth > MAX_FOLDER_DEPTH {
+            return Err(CascError::Config(format!(
+                "TVFS: folders nest more than {MAX_FOLDER_DEPTH} deep"
+            )));
+        }
         let save_pos = path_buf.len();
 
         while !table.is_empty() {
@@ -386,7 +417,13 @@ impl TvfsRootHandler {
             if entry.node_flags & TVFS_PTE_NODE_VALUE != 0 {
                 if entry.node_value & TVFS_FOLDER_NODE != 0 {
                     // Sub-directory: recurse into the next N bytes of the table.
-                    let dir_len = (entry.node_value & TVFS_FOLDER_SIZE_MASK) as usize - 4; // minus the 4-byte node value
+                    // The size counts the 4-byte node value itself.
+                    let size = (entry.node_value & TVFS_FOLDER_SIZE_MASK) as usize;
+                    let Some(dir_len) = size.checked_sub(4) else {
+                        return Err(CascError::Config(
+                            "TVFS: folder smaller than its own size field".into(),
+                        ));
+                    };
                     if dir_len > table.len() {
                         return Err(CascError::Config(
                             "TVFS: folder size exceeds remaining path table".into(),
@@ -399,7 +436,9 @@ impl TvfsRootHandler {
                         vfs_ekey_map,
                         opener,
                         path_buf,
+                        opened,
                         sub_table,
+                        depth + 1,
                     )?;
                     table = remaining;
                 } else {
@@ -426,7 +465,9 @@ impl TvfsRootHandler {
                         let ekey9 = EKey9::from_full(&ekey);
                         if vfs_ekey_set.contains(&ekey9) {
                             // This is a sub-directory: open and recurse.
-                            if let Some(full_ekey) = vfs_ekey_map.get(&ekey9) {
+                            let first_time = opened.insert(ekey9);
+                            if let Some(full_ekey) = vfs_ekey_map.get(&ekey9).filter(|_| first_time)
+                            {
                                 path_buf.push(b'/');
                                 match opener.open_by_ekey(full_ekey) {
                                     Ok(sub_data) => {
@@ -437,6 +478,8 @@ impl TvfsRootHandler {
                                                 vfs_ekey_map,
                                                 opener,
                                                 path_buf,
+                                                opened,
+                                                depth + 1,
                                             );
                                         }
                                     }
@@ -698,3 +741,7 @@ fn offset_field_size(size: usize) -> usize {
         1
     }
 }
+
+#[cfg(test)]
+#[path = "tvfs_tests.rs"]
+mod tests;
