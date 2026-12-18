@@ -90,7 +90,8 @@ impl S1RootHandler {
 }
 
 fn hex_to_bytes(hex: &str) -> Option<[u8; 16]> {
-    if hex.len() != 32 {
+    // Checked as ASCII first: the pairs below are cut by byte position.
+    if hex.len() != 32 || !hex.is_ascii() {
         return None;
     }
     let mut out = [0u8; 16];
@@ -171,5 +172,18 @@ impl RootHandler for S1RootHandler {
 
     fn type_name(&self) -> &'static str {
         "S1 (text)"
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    #[test]
+    fn a_hash_of_non_ascii_letters_is_skipped_not_a_panic() {
+        let mut text = "ok.txt|00112233445566778899aabbccddeeff\n".repeat(60);
+        text.push_str(&format!("a|0{}0\n", "\u{e9}".repeat(15)));
+        let root = S1RootHandler::parse(text.as_bytes()).unwrap();
+        assert_eq!(root.builtin_paths().len(), 1);
     }
 }

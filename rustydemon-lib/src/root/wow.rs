@@ -120,8 +120,10 @@ impl WowRootHandler {
         let mut off = header_size;
 
         while off < data.len() {
-            // Each block starts with a count + flags.
-            if off + 12 > data.len() {
+            // Each block starts with a count + flags: 12 bytes, or 16 and
+            // an optional byte in version 2.
+            let block_header = if version == 2 { 16 } else { 12 };
+            if off + block_header > data.len() {
                 break;
             }
 
@@ -275,5 +277,24 @@ impl RootHandler for WowRootHandler {
 
     fn file_data_id_for_hash(&self, hash: u64) -> Option<u32> {
         self.hash_to_fdid.get(&hash).copied()
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    #[test]
+    fn a_v2_block_header_cut_short_is_not_read_past_the_end() {
+        let mut data = MFST_MAGIC.to_le_bytes().to_vec();
+        data.extend_from_slice(&0x18u32.to_le_bytes());
+        data.extend_from_slice(&2u32.to_le_bytes());
+        data.resize(0x18, 0);
+        for cut in 12..17 {
+            let mut root = data.clone();
+            root.extend_from_slice(&[1, 0, 0, 0]);
+            root.resize(0x18 + cut, 0);
+            let _ = WowRootHandler::parse(&root);
+        }
     }
 }
