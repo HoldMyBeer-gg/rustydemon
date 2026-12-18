@@ -645,3 +645,21 @@ fn security_palette_data_exactly_n_pixels_no_alpha() {
         assert_eq!(chunk[3], 0xFF, "alpha must be opaque when alpha_size=0");
     }
 }
+
+/// A large DXT image whose mip holds no block at all: an error, with no
+/// image-sized buffer made for it.
+#[test]
+fn security_dxt_large_image_with_no_blocks_is_an_error() {
+    let data = make_blp2_dxt(8192, 8192, 0, 0, vec![]);
+    let blp = BlpFile::from_bytes(data).unwrap();
+    assert!(matches!(blp.get_pixels(0), Err(BlpError::DataTooShort)));
+}
+
+/// A mip cut short part way keeps the blocks it has.
+#[test]
+fn dxt_mip_cut_short_keeps_its_first_blocks() {
+    let data = make_blp2_dxt(8, 8, 0, 0, vec![0xFFu8; 8]);
+    let blp = BlpFile::from_bytes(data).unwrap();
+    let (pixels, w, h) = blp.get_pixels(0).unwrap();
+    assert_eq!(pixels.len(), (w * h * 4) as usize);
+}

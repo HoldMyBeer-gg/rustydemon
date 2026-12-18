@@ -215,6 +215,17 @@ pub fn decode_texture(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     }
     let mip = tex.largest_mip().ok_or("texture has no mips")?;
     let (w, h) = (mip.width as usize, mip.height as usize);
+    // BC7 stores 16 bytes for every block of 4 by 4 pixels.
+    let need = w
+        .div_ceil(4)
+        .checked_mul(h.div_ceil(4))
+        .and_then(|blocks| blocks.checked_mul(16));
+    if need.is_none_or(|need| mip.data.len() < need) {
+        return Err(format!(
+            "mip {w}x{h} needs more than the {} bytes it holds",
+            mip.data.len()
+        ));
+    }
     let mut px = vec![0u32; w * h];
     texture2ddecoder::decode_bc7(&mip.data, w, h, &mut px)?;
     Ok((
@@ -327,6 +338,38 @@ mod tests {
             &egui::Context::default(),
             &siblings,
         )
+    }
+
+    /// A BC7 texture with one stored mip of the given size and pixel bytes.
+    fn bc7_texture(w: u16, h: u16, pixels: &[u8]) -> Vec<u8> {
+        let mut mip = ((20 + pixels.len()) as u32).to_le_bytes().to_vec();
+        mip.extend(w.to_le_bytes());
+        mip.extend(h.to_le_bytes());
+        mip.extend([0u8; 4]);
+        mip.extend((pixels.len() as u32).to_le_bytes());
+        mip.extend(b"NNNN");
+        mip.extend(pixels);
+        let mut b = vec![2, 2, 2, 1, 1, FORMAT_BC7, 1, 0, 0, 0, 0, 1];
+        b.extend(w.to_le_bytes());
+        b.extend(h.to_le_bytes());
+        b.extend([0u8; 16]);
+        b.extend(((4 + mip.len()) as u32).to_le_bytes());
+        b.extend([1, FORMAT_BC7, 1, 0]);
+        b.extend(mip);
+        b
+    }
+
+    #[test]
+    fn a_mip_with_fewer_bytes_than_its_size_needs_is_refused_before_decoding() {
+        let err = decode_texture(&bc7_texture(0xFFFF, 0xFFFF, &[])).unwrap_err();
+        assert!(err.contains("needs"), "{err}");
+    }
+
+    #[test]
+    fn a_mip_with_its_blocks_present_is_decoded() {
+        let (rgba, w, h) = decode_texture(&bc7_texture(4, 4, &[0u8; 16])).unwrap();
+        assert_eq!((w, h), (4, 4));
+        assert_eq!(rgba.len(), 64);
     }
 
     #[test]

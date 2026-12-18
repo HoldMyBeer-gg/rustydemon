@@ -169,13 +169,18 @@ fn element(values: &[u32], bits: u8, range_min: Option<(f32, f32)>) -> Vec<u8> {
 
 /// A quad stored with flag 2, the way large character meshes are.
 fn compressed_quad() -> Vec<u8> {
+    compressed_quad_with(6, &element(&[0, 2, 1, 2, 0, 3], 2, None))
+}
+
+/// The same quad with the index count and the index run chosen by the caller.
+fn compressed_quad_with(index_count: u32, index_run: &[u8]) -> Vec<u8> {
     let mut b = b".MESSIAH".to_vec();
     b.extend(8u32.to_le_bytes());
     b.extend(0u32.to_le_bytes());
     b.extend(2u16.to_le_bytes());
     b.extend(1u16.to_le_bytes());
     b.extend(4u32.to_le_bytes());
-    b.extend(6u32.to_le_bytes());
+    b.extend(index_count.to_le_bytes());
     for f in ["P3F_N4B_T2F", "None", "None", "None"] {
         b.extend((f.len() as u16).to_le_bytes());
         b.extend(f.as_bytes());
@@ -187,7 +192,7 @@ fn compressed_quad() -> Vec<u8> {
         b.extend(v.to_le_bytes());
     }
     // Indices: count, bits, packed.
-    b.extend(element(&[0, 2, 1, 2, 0, 3], 2, None));
+    b.extend(index_run);
     // Positions span -2..2 on x and y: min -2, range 4, 16 bits.
     let corners = [[0, 0, 0], [65535, 0, 0], [65535, 65535, 0], [0, 65535, 0]];
     let flat: Vec<u32> = corners.iter().flatten().copied().collect();
@@ -243,4 +248,25 @@ fn objects_without_vertex_layouts_are_not_meshes() {
     b.extend_from_slice(b"\x00\x00\x01\x16\x00danshou");
     assert!(!looks_like_mesh(&b));
     assert!(looks_like_mesh(&static_triangle().bytes()));
+}
+
+/// A run at zero bits per value takes no input, so its count is held
+/// against the length of the file: a short file cannot name a million values.
+#[test]
+fn a_run_of_more_values_than_the_file_could_describe_is_rejected() {
+    let count = 1u32 << 20;
+    let mut run = count.to_le_bytes().to_vec();
+    run.push(0);
+    let b = compressed_quad_with(count, &run);
+    assert!(b.len() < 400);
+    assert!(Mesh::parse(&b).is_err());
+}
+
+/// A short constant run is still read: every value is the minimum.
+#[test]
+fn a_short_run_at_zero_bits_is_read() {
+    let mut run = 6u32.to_le_bytes().to_vec();
+    run.push(0);
+    let mesh = Mesh::parse(&compressed_quad_with(6, &run)).unwrap();
+    assert_eq!(mesh.indices, vec![0; 6]);
 }
