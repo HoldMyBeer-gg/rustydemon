@@ -22,6 +22,16 @@ const TVFS_PTE_NODE_VALUE: u32 = 0x0004;
 const TVFS_FOLDER_NODE: u32 = 0x8000_0000;
 const TVFS_FOLDER_SIZE_MASK: u32 = 0x7FFF_FFFF;
 
+/// The most file entries one root may list. Diablo IV, the largest, has
+/// under three million; a few small sub-directories mounted under each other
+/// many times could otherwise multiply into billions.
+const MAX_FILES: usize = 16 << 20;
+
+/// The most sub-directories one root may open, counting each mount. Real
+/// roots open a few hundred; empty ones mounting each other twice a level
+/// would never add a file to stop the walk.
+const MAX_OPENS: usize = 1 << 16;
+
 /// How deep folders and mounted sub-directories may nest, counted together.
 /// Real roots go a few dozen deep; a crafted one could go on until the stack
 /// runs out.
@@ -150,6 +160,10 @@ pub struct TvfsRootHandler {
     /// Lets the texture preview reach the `Texture-Base-Global.dat` descriptor
     /// without re-parsing the displayed name back through CoreTOC.
     pub(crate) sno_ids: HashMap<u64, i32>,
+    /// How many more file entries may be listed before the load gives up.
+    room: usize,
+    /// How many more sub-directories may be opened.
+    opens: usize,
 }
 
 impl TvfsRootHandler {
@@ -159,6 +173,15 @@ impl TvfsRootHandler {
         vfs_root_ekey: &Md5Hash,
         vfs_root_list: &[(Md5Hash, Md5Hash)],
         opener: &dyn FileOpener,
+    ) -> Result<Self, CascError> {
+        Self::load_capped(vfs_root_ekey, vfs_root_list, opener, MAX_FILES)
+    }
+
+    fn load_capped(
+        vfs_root_ekey: &Md5Hash,
+        vfs_root_list: &[(Md5Hash, Md5Hash)],
+        opener: &dyn FileOpener,
+        max_files: usize,
     ) -> Result<Self, CascError> {
         // Build the set of known VFS sub-directory EKeys (9-byte prefix).
         let vfs_ekey_set: HashSet<EKey9> = vfs_root_list
@@ -176,6 +199,8 @@ impl TvfsRootHandler {
             entries: HashMap::new(),
             file_paths: HashMap::new(),
             sno_ids: HashMap::new(),
+            room: max_files,
+            opens: MAX_OPENS,
         };
 
         // Decode and parse the primary VFS root.
@@ -183,9 +208,9 @@ impl TvfsRootHandler {
         let header = parse_header(&root_data)?;
 
         let mut path_buf: Vec<u8> = Vec::with_capacity(512);
-        // Each sub-directory is walked once, wherever it is mounted, so one
-        // that mounts itself or is mounted a thousand times costs no more
-        // than one mounted once.
+        // The sub-directories open on the way down to where the walk is now.
+        // One may be mounted under many names, as Diablo IV mounts one locale
+        // folder for eight languages, but never inside itself.
         let mut opened = HashSet::from([EKey9::from_full(vfs_root_ekey)]);
         handler.parse_directory_data(
             &header,
@@ -196,6 +221,16 @@ impl TvfsRootHandler {
             &mut opened,
             0,
         )?;
+        if handler.room == 0 {
+            return Err(CascError::Config(format!(
+                "TVFS: root lists more than {max_files} files"
+            )));
+        }
+        if handler.opens == 0 {
+            return Err(CascError::Config(format!(
+                "TVFS: root opens more than {MAX_OPENS} sub-directories"
+            )));
+        }
 
         // Try to load CoreTOC.dat and resolve SNO IDs to real names.
         handler.resolve_d4_sno_names(opener);
@@ -465,9 +500,10 @@ impl TvfsRootHandler {
                         let ekey9 = EKey9::from_full(&ekey);
                         if vfs_ekey_set.contains(&ekey9) {
                             // This is a sub-directory: open and recurse.
-                            let first_time = opened.insert(ekey9);
-                            if let Some(full_ekey) = vfs_ekey_map.get(&ekey9).filter(|_| first_time)
-                            {
+                            let inside_itself = !opened.insert(ekey9);
+                            let full_ekey = vfs_ekey_map.get(&ekey9).filter(|_| !inside_itself);
+                            if let Some(full_ekey) = full_ekey.filter(|_| self.opens > 0) {
+                                self.opens -= 1;
                                 path_buf.push(b'/');
                                 match opener.open_by_ekey(full_ekey) {
                                     Ok(sub_data) => {
@@ -486,9 +522,12 @@ impl TvfsRootHandler {
                                     Err(_) => { /* skip inaccessible sub-directory */ }
                                 }
                             }
+                            if !inside_itself {
+                                opened.remove(&ekey9);
+                            }
                         } else {
                             // Regular file.
-                            self.add_file_entry(path_buf, &ekey, opener);
+                            self.add_file_entry(path_buf, &ekey, opener)?;
                         }
                     } else {
                         // Multi-span file: use the first span's ekey.
@@ -497,7 +536,7 @@ impl TvfsRootHandler {
                         // Skip remaining spans.
                         // Skip remaining spans (we only need the first).
                         let _ = vfs_pos;
-                        self.add_file_entry(path_buf, &first_ekey, opener);
+                        self.add_file_entry(path_buf, &first_ekey, opener)?;
                     }
                 }
 
@@ -540,7 +579,16 @@ impl TvfsRootHandler {
 
     /// Register a file entry: resolve the EKey to a CKey via encoding, then
     /// store the mapping from Jenkins96 path hash → RootEntry.
-    fn add_file_entry(&mut self, path_buf: &[u8], ekey: &Md5Hash, opener: &dyn FileOpener) {
+    fn add_file_entry(
+        &mut self,
+        path_buf: &[u8],
+        ekey: &Md5Hash,
+        opener: &dyn FileOpener,
+    ) -> Result<(), CascError> {
+        let Some(room) = self.room.checked_sub(1) else {
+            return Err(CascError::Config("TVFS: too many files".into()));
+        };
+        self.room = room;
         let path = String::from_utf8_lossy(path_buf).into_owned();
         let hash = jenkins96(&path);
 
@@ -557,6 +605,7 @@ impl TvfsRootHandler {
 
         self.entries.entry(hash).or_default().push(entry);
         self.file_paths.entry(hash).or_insert(path);
+        Ok(())
     }
 }
 

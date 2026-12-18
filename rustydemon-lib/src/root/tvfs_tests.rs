@@ -78,10 +78,19 @@ fn cft(keys: &[Md5Hash]) -> Vec<u8> {
 
 /// Walk `root` on a thread with the app's 2 MiB stack.
 fn load(root: Md5Hash, subdirs: Vec<(Md5Hash, Md5Hash)>, blobs: Blobs) -> Result<usize, String> {
+    load_capped(root, subdirs, blobs, MAX_FILES)
+}
+
+fn load_capped(
+    root: Md5Hash,
+    subdirs: Vec<(Md5Hash, Md5Hash)>,
+    blobs: Blobs,
+    max_files: usize,
+) -> Result<usize, String> {
     std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {
-            TvfsRootHandler::load(&root, &subdirs, &blobs)
+            TvfsRootHandler::load_capped(&root, &subdirs, &blobs, max_files)
                 .map(|h| h.file_paths.len())
                 .map_err(|e| e.to_string())
         })
@@ -139,7 +148,7 @@ fn a_sub_directory_that_mounts_itself_is_opened_once() {
 }
 
 #[test]
-fn one_sub_directory_mounted_many_times_is_walked_once() {
+fn one_sub_directory_mounted_under_many_names_is_listed_under_each() {
     let (root, sub) = (key(1), key(2));
     // 200 files in the sub-directory, mounted under 200 names.
     let files: Vec<Md5Hash> = (0..200u8)
@@ -159,8 +168,16 @@ fn one_sub_directory_mounted_many_times_is_walked_once() {
         outer.extend(leaf(format!("m{i}").as_bytes(), 0));
     }
     let root_dir = directory(&folder(&outer), &spans(1), &cft(&[sub]));
-    let blobs = Blobs(HashMap::from([(root, root_dir), (sub, sub_dir)]));
-    assert_eq!(load(root, vec![(sub, sub)], blobs), Ok(200));
+    let blobs = || {
+        Blobs(HashMap::from([
+            (root, root_dir.clone()),
+            (sub, sub_dir.clone()),
+        ]))
+    };
+    // Diablo IV does this with its locale folders, so every name counts.
+    assert_eq!(load(root, vec![(sub, sub)], blobs()), Ok(40_000));
+    // But not past the cap: a few such folders nested could make billions.
+    assert!(load_capped(root, vec![(sub, sub)], blobs(), 39_999).is_err());
 }
 
 #[test]
@@ -179,4 +196,28 @@ fn a_chain_of_sub_directories_each_mounting_the_next_is_cut_off() {
         subdirs.push((link(n + 1), link(n + 1)));
     }
     assert!(load(link(0), subdirs, Blobs(blobs)).is_ok());
+}
+
+#[test]
+fn empty_sub_directories_that_each_mount_the_next_twice_stop_soon() {
+    // Forty levels of two mounts each is 2^40 opens with no file to count.
+    let link = |n: u8| Md5Hash::from_bytes([n, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0]);
+    let mut blobs = HashMap::new();
+    let mut subdirs = vec![];
+    for n in 0..40u8 {
+        let mut path = leaf(b"x", 0);
+        path.extend(leaf(b"y", 0));
+        blobs.insert(
+            link(n),
+            directory(&folder(&path), &spans(1), &cft(&[link(n + 1)])),
+        );
+        subdirs.push((link(n + 1), link(n + 1)));
+    }
+    blobs.insert(
+        link(40),
+        directory(&folder(&leaf(b"end", 0)), &spans(1), &cft(&[key(3)])),
+    );
+    let began = std::time::Instant::now();
+    let _ = load(link(0), subdirs, Blobs(blobs));
+    assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
 }
