@@ -56,6 +56,9 @@ pub fn parse(data: &[u8]) -> Result<Vec<Entry>, String> {
     let array = data
         .get(start..start + size)
         .ok_or("entry array runs past the end")?;
+    // Entries may name any range, so the text copied is counted against
+    // the file: real entries each name their own string.
+    let copied = std::cell::Cell::new(0usize);
     let string = |o: usize, n: usize| -> Result<String, String> {
         let off = u32_at(array, o).expect("inside the entry") as usize;
         let len = u32_at(array, o + 4).expect("inside the entry") as usize;
@@ -63,6 +66,10 @@ pub fn parse(data: &[u8]) -> Result<Vec<Entry>, String> {
         let bytes = data
             .get(at..at + len)
             .ok_or_else(|| format!("string {n} runs past the end"))?;
+        copied.set(copied.get().saturating_add(bytes.len()));
+        if copied.get() > data.len() {
+            return Err("strings name more text than the file holds".into());
+        }
         let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
         Ok(String::from_utf8_lossy(bytes).into_owned())
     };

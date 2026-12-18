@@ -64,6 +64,10 @@ const VERTEX: usize = 44;
 const WEIGHT: usize = 24;
 const BINDING: usize = 160;
 const LOOK_RECORD: usize = 248;
+/// The most materials read. Real appearances have a few dozen.
+const MAX_MATERIALS: usize = 4096;
+/// Colour map candidates kept per material. Real ones have one or two.
+const MAX_COLOUR_MAPS: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bone {
@@ -178,11 +182,24 @@ pub fn parse(data: &[u8]) -> Result<Appearance, String> {
     }
 
     let (count, start) = r.table(0xA8, PART)?;
+    // Parts may name any vertex and index range, so what they decode to is
+    // counted against the file: real parts each have their own.
+    let mut decoded = 0usize;
     for i in 0..count {
-        app.parts.push(parse_part(&r, start + i * PART)?);
+        let part = parse_part(&r, start + i * PART)?;
+        decoded = decoded
+            .saturating_add(part.positions.len().saturating_mul(VERTEX))
+            .saturating_add(part.indices.len().saturating_mul(2));
+        if decoded > data.len() {
+            return Err("parts name more vertices and indices than the file holds".into());
+        }
+        app.parts.push(part);
     }
 
     let (count, start) = r.table(0x1B4, MATERIAL)?;
+    if count > MAX_MATERIALS {
+        return Err(format!("{count} materials, more than {MAX_MATERIALS}"));
+    }
     for i in 0..count {
         let e = start + i * MATERIAL;
         let name = r.name(e, 128)?;
@@ -302,7 +319,7 @@ fn colour_maps(r: &Reader, block: usize) -> Result<Vec<u32>, String> {
     }
     let end = (bind + 0x4000).min(r.0.len().saturating_sub(12));
     let mut at = bind;
-    while at < end {
+    while at < end && out.len() < MAX_COLOUR_MAPS {
         if r.u32(at)? == 1 && r.u32(at + 4)? == 0 {
             let sno = r.u32(at + 8)?;
             if sno != 0 && sno != u32::MAX && !out.contains(&sno) {

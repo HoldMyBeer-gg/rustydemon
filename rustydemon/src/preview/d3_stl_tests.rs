@@ -95,3 +95,27 @@ fn listing_shows_label_and_text_per_line() {
     // A line break inside a text stays visible as \n so each entry is one line.
     assert!(shown.contains("Tip = Two\\nlines\n"), "{shown}");
 }
+
+#[test]
+fn entries_that_all_name_one_long_string_are_an_error() {
+    // 2,000 entries whose label and text both name the same 100 KB: 400 MB
+    // of copies from about 200 KB.
+    let entries = 2_000usize;
+    let mut b = vec![0u8; 0x38];
+    b[..4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    b[4..8].copy_from_slice(&0x2Du32.to_le_bytes());
+    b[0x28..0x2c].copy_from_slice(&0x28u32.to_le_bytes());
+    b[0x2c..0x30].copy_from_slice(&((entries * 40) as u32).to_le_bytes());
+    let text = (0x38 + entries * 40 - 16) as u32;
+    let len = 100_000u32;
+    for _ in 0..entries {
+        let mut e = vec![0u8; 40];
+        e[8..12].copy_from_slice(&text.to_le_bytes());
+        e[12..16].copy_from_slice(&len.to_le_bytes());
+        e[24..28].copy_from_slice(&text.to_le_bytes());
+        e[28..32].copy_from_slice(&len.to_le_bytes());
+        b.extend(e);
+    }
+    b.resize(b.len() + len as usize, b'a');
+    assert!(parse(&b).is_err());
+}
