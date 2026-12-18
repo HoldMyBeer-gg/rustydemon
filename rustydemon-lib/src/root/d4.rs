@@ -256,7 +256,10 @@ impl CoreToc {
             }
 
             let (group_name, ext) = sno_group_info(i as i32).unwrap_or(("Unknown", ""));
-            let base_offset = entry_offsets[i] as u64 + header_size as u64;
+            let base_offset = u64::try_from(entry_offsets[i])
+                .ok()
+                .and_then(|o| o.checked_add(header_size as u64))
+                .ok_or_else(|| CascError::InvalidData("CoreTOC group offset is negative".into()))?;
             let count = crate::bounds::stated_count(
                 i64::from(count),
                 (data.len() as u64).saturating_sub(base_offset),
@@ -281,7 +284,13 @@ impl CoreToc {
             let names_base = base_offset + 12 * count as u64;
 
             for (sno_group, sno_id, name_offset) in records {
-                cursor.seek(SeekFrom::Start(names_base + name_offset as u64))?;
+                let at = u64::try_from(name_offset)
+                    .ok()
+                    .and_then(|o| names_base.checked_add(o))
+                    .ok_or_else(|| {
+                        CascError::InvalidData("CoreTOC name offset is negative".into())
+                    })?;
+                cursor.seek(SeekFrom::Start(at))?;
                 let name = read_cstring(&mut cursor)?;
                 // Records may share a name. Copies that add up to more
                 // than the file is long are not something a real table has.
@@ -360,6 +369,20 @@ mod core_toc_hostile_tests {
         let mut name = vec![b'a'; 64 * 1024];
         name.push(0);
         assert!(CoreToc::parse(&toc(2000, 2000, &name)).is_err());
+    }
+
+    #[test]
+    fn a_negative_group_offset_is_an_error() {
+        let mut data = toc(1, 1, b"a\0");
+        data[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        assert!(CoreToc::parse(&data).is_err());
+    }
+
+    #[test]
+    fn a_negative_name_offset_is_an_error() {
+        let mut data = toc(1, 1, b"a\0");
+        data[28..32].copy_from_slice(&(-1i32).to_le_bytes());
+        assert!(CoreToc::parse(&data).is_err());
     }
 
     #[test]

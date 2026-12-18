@@ -79,6 +79,10 @@ pub struct StaticContainer {
     layouts: Vec<Option<KeyLayout>>,
 }
 
+/// Bits of an encoding key's top eight bytes that a layout may spend: the top
+/// byte is padding.
+const KEY_BITS: u64 = 56;
+
 impl StaticContainer {
     /// Parse key-layouts from the build config and prepare a static container
     /// rooted at `container_dir`.
@@ -87,6 +91,21 @@ impl StaticContainer {
             CascError::Config("static container: key-layout-index-bits missing".into())
         })?;
 
+        let layouts = Self::layouts(index_bits, config.key_layouts())?;
+
+        Ok(Self {
+            container_dir,
+            index_bits,
+            layouts,
+        })
+    }
+
+    /// Check each `key-layout-N` against the 56 bits a key has to spend, and
+    /// file it under its index.
+    fn layouts(
+        index_bits: u8,
+        stated: Vec<(u8, Vec<u32>)>,
+    ) -> Result<Vec<Option<KeyLayout>>, CascError> {
         if index_bits > 8 {
             return Err(CascError::Config(format!(
                 "static container: key-layout-index-bits {index_bits} > 8"
@@ -96,38 +115,35 @@ impl StaticContainer {
         let slots = 1usize << index_bits;
         let mut layouts: Vec<Option<KeyLayout>> = vec![None; slots];
 
-        for (idx, vals) in config.key_layouts() {
+        for (idx, vals) in stated {
             if (idx as usize) >= slots {
                 return Err(CascError::Config(format!(
                     "static container: key-layout-{idx} out of range for index-bits {index_bits}"
                 )));
             }
-            let chunk_bits = vals[0] as u8;
-            let archive_bits = vals[1] as u8;
-            let offset_bits = vals[2] as u8;
-            let flags = vals.get(3).copied().unwrap_or(0);
-
-            let total =
-                index_bits as u32 + chunk_bits as u32 + archive_bits as u32 + offset_bits as u32;
-            if total > 64 {
+            let &[chunk, archive, offset, ..] = vals.as_slice() else {
                 return Err(CascError::Config(format!(
-                    "static container: key-layout-{idx} uses {total} bits (> 64)"
+                    "static container: key-layout-{idx} needs three widths"
+                )));
+            };
+            // Summed before narrowing, so a width of 300 cannot pass as 44.
+            let total =
+                u64::from(index_bits) + u64::from(chunk) + u64::from(archive) + u64::from(offset);
+            if total > KEY_BITS {
+                return Err(CascError::Config(format!(
+                    "static container: key-layout-{idx} uses {total} bits (> {KEY_BITS})"
                 )));
             }
-
+            let narrow =
+                |v: u32| u8::try_from(v).map_err(|_| CascError::Overflow("key-layout width"));
             layouts[idx as usize] = Some(KeyLayout {
-                chunk_bits,
-                archive_bits,
-                offset_bits,
-                flags,
+                chunk_bits: narrow(chunk)?,
+                archive_bits: narrow(archive)?,
+                offset_bits: narrow(offset)?,
+                flags: vals.get(3).copied().unwrap_or(0),
             });
         }
-
-        Ok(Self {
-            container_dir,
-            index_bits,
-            layouts,
-        })
+        Ok(layouts)
     }
 
     /// Root directory of this container (containing `000/`, `001/`, …).
@@ -143,7 +159,10 @@ impl StaticContainer {
         // bit `56 - index_bits`, giving a 56-bit location budget.
         let hi = u64::from_be_bytes(ekey.0[8..16].try_into().unwrap());
 
-        let layout_idx_off = 56u32 - self.index_bits as u32;
+        let wide = || CascError::Config("static container: key-layout wider than the key".into());
+        let layout_idx_off = (KEY_BITS as u32)
+            .checked_sub(self.index_bits as u32)
+            .ok_or_else(wide)?;
         let layout_index = extract_bits(hi, layout_idx_off as u8, self.index_bits) as u8;
 
         let layout = self
@@ -157,13 +176,19 @@ impl StaticContainer {
                 ))
             })?;
 
-        let chunk_off = layout_idx_off - layout.chunk_bits as u32;
+        let chunk_off = layout_idx_off
+            .checked_sub(layout.chunk_bits as u32)
+            .ok_or_else(wide)?;
         let chunk = extract_bits(hi, chunk_off as u8, layout.chunk_bits) as u32;
 
-        let archive_off = chunk_off - layout.archive_bits as u32;
+        let archive_off = chunk_off
+            .checked_sub(layout.archive_bits as u32)
+            .ok_or_else(wide)?;
         let archive = extract_bits(hi, archive_off as u8, layout.archive_bits);
 
-        let offset_off = archive_off - layout.offset_bits as u32;
+        let offset_off = archive_off
+            .checked_sub(layout.offset_bits as u32)
+            .ok_or_else(wide)?;
         let raw_offset = extract_bits(hi, offset_off as u8, layout.offset_bits);
 
         // D4 Steam: flags encodes the block size for offset scaling.
@@ -476,6 +501,36 @@ mod tests {
             *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
         }
         Md5Hash(out)
+    }
+
+    #[test]
+    fn a_layout_wider_than_the_56_bit_budget_is_refused() {
+        // 8 + 20 + 20 + 16 is 64: it fits a u64 but not the 56 bits a key has.
+        assert!(StaticContainer::layouts(8, vec![(0, vec![20, 20, 16, 0])]).is_err());
+        // 300 used to be cut to 44 by `as u8` and then pass.
+        assert!(StaticContainer::layouts(0, vec![(0, vec![300, 0, 0, 0])]).is_err());
+        assert!(StaticContainer::layouts(0, vec![(0, vec![8, 8, 40, 1])]).is_ok());
+        assert!(StaticContainer::layouts(4, vec![(0, vec![8, 8, 36, 1])]).is_ok());
+    }
+
+    #[test]
+    fn a_layout_wider_than_the_key_is_an_error_not_a_panic() {
+        let c = StaticContainer {
+            container_dir: PathBuf::new(),
+            index_bits: 8,
+            layouts: vec![
+                Some(KeyLayout {
+                    chunk_bits: 20,
+                    archive_bits: 20,
+                    offset_bits: 16,
+                    flags: 0,
+                });
+                256
+            ],
+        };
+        assert!(c
+            .extract_location(&ekey("0000000000000000ffffffffffffffff"))
+            .is_err());
     }
 
     #[test]
