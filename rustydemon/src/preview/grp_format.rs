@@ -34,6 +34,11 @@ pub struct Grp {
     pub frames: Vec<Frame>,
 }
 
+/// The most pixels all of a file's frames may hold together. The largest
+/// unit sheets come to a few million; frames can share their lines, so the
+/// file's length is no guide.
+const MAX_PIXELS: usize = 64 << 20;
+
 /// 256 colours, red green blue.
 pub type Palette = [[u8; 3]; 256];
 
@@ -65,6 +70,16 @@ impl Grp {
         // plain is only believed when the run-encoded reading does not hold.
         let plain = stored_as_plain_pixels(&entries, table_end, data.len())
             && !line_tables_hold(&entries, data);
+
+        let total: usize = entries
+            .iter()
+            .map(|&(_, _, w, h, _)| w as usize * h as usize)
+            .sum();
+        if total > MAX_PIXELS {
+            return Err(format!(
+                "frames hold {total} pixels together, more than {MAX_PIXELS}"
+            ));
+        }
 
         let mut frames = Vec::with_capacity(count);
         for (i, &(x, y, w, h, start)) in entries.iter().enumerate() {
@@ -329,7 +344,10 @@ fn line_tables_hold(entries: &[(u8, u8, u8, u8, usize)], data: &[u8]) -> bool {
 /// Fill `out` (one line of a frame) from run-encoded `line`.  Stops when
 /// either runs out; whatever is left of `out` stays see-through.
 fn decode_line(line: &[u8], out: &mut [Option<u8>]) {
-    let mut bytes = line.iter().copied();
+    // An honest line spends at most two bytes per pixel: runs of nothing
+    // would otherwise read on to the end of the file.
+    let most = out.len().saturating_mul(2).saturating_add(2);
+    let mut bytes = line.iter().take(most).copied();
     let mut at = 0;
     while at < out.len() {
         let Some(op) = bytes.next() else { return };
@@ -658,4 +676,41 @@ pub(crate) mod tests {
         // Plenty of room changes nothing.
         assert_eq!(g.keep_what_fits(1_000_000), 34);
     }
+
+    /// `count` frames of `size` x `size`, all drawn from one shared line
+    /// table whose lines are `line` followed by `tail`.
+    fn shared(count: usize, size: u8, line: &[u8], tail: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend((count as u16).to_le_bytes());
+        out.extend(256u16.to_le_bytes());
+        out.extend(256u16.to_le_bytes());
+        let start = 6 + count * 8;
+        for _ in 0..count {
+            out.extend([0, 0, size, size]);
+            out.extend((start as u32).to_le_bytes());
+        }
+        let table = size as usize * 2;
+        for _ in 0..size {
+            out.extend((table as u16).to_le_bytes());
+        }
+        out.extend(line);
+        out.resize(out.len() + tail, 0x80);
+        out
+    }
+
+    #[test]
+    fn frames_sharing_one_start_cannot_add_up_to_gigabytes() {
+        // 65,535 frames of 255 x 255 from about half a megabyte.
+        assert!(Grp::parse(&shared(u16::MAX as usize, 255, &[0x7F], 0)).is_err());
+    }
+
+    #[test]
+    fn runs_of_nothing_do_not_walk_the_rest_of_the_file_for_every_line() {
+        // Each of 255 lines in 300 frames would read 200 KB of empty runs.
+        let data = shared(300, 255, &[], 200_000);
+        let began = std::time::Instant::now();
+        let _ = Grp::parse(&data);
+        assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
+    }
+
 }
