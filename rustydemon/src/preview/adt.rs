@@ -89,9 +89,12 @@ impl PreviewPlugin for AdtPreview {
         }
 
         // ── Build the mesh ────────────────────────────────────────────
-        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(chunk_count * VERTS_PER_MCNK);
-        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(chunk_count * VERTS_PER_MCNK);
-        let mut indices: Vec<u32> = Vec::with_capacity(chunk_count * 256 * 3); // 256 tris per chunk
+        // Room only for chunks with heights: each of those takes real bytes
+        // in the file, where an empty chunk header takes eight.
+        let solid = chunks.iter().filter(|c| c.heights.is_some()).count();
+        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(solid * VERTS_PER_MCNK);
+        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(solid * VERTS_PER_MCNK);
+        let mut indices: Vec<u32> = Vec::with_capacity(solid * 256 * 3); // 256 tris per chunk
 
         let mut bbox_min = [f32::INFINITY; 3];
         let mut bbox_max = [f32::NEG_INFINITY; 3];
