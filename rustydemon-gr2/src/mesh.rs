@@ -176,7 +176,9 @@ fn read_indices(topology_fields: &[Element]) -> Option<Vec<u32>> {
     if let Some(ix16) = find_elem(topology_fields, "Indices16") {
         if let Some(v) = read_int_array_flat(ix16) {
             if !v.is_empty() {
-                return Some(v);
+                // Stored as signed Int16, so past 32767 they come out
+                // negative: an index is the low 16 bits.
+                return Some(v.into_iter().map(|i| i & 0xFFFF).collect());
             }
         }
     }
@@ -379,5 +381,23 @@ mod tests {
         assert!(indices_fit(&[0, 1, 2], 3));
         assert!(!indices_fit(&[0, 1, 3], 3));
         assert!(!indices_fit(&[u32::MAX], 3));
+    }
+
+    /// D2R stores Indices16 as signed Int16, so an index past 32767 comes
+    /// out of the walker negative. treewall02_combined_lod0 has 48,948
+    /// vertices and names the last as -16589.
+    #[test]
+    fn sixteen_bit_indices_past_32767_are_read_unsigned() {
+        let entry = |v: i32| {
+            vec![Element {
+                name: "Int16".into(),
+                value: ElementValue::I32(v),
+            }]
+        };
+        let topology = [Element {
+            name: "Indices16".into(),
+            value: ElementValue::ReferenceArray(vec![entry(0), entry(-16589), entry(32767)]),
+        }];
+        assert_eq!(read_indices(&topology), Some(vec![0, 48947, 32767]));
     }
 }

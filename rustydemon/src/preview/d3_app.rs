@@ -66,8 +66,9 @@ const BINDING: usize = 160;
 const LOOK_RECORD: usize = 248;
 /// The most materials read. Real appearances have a few dozen.
 const MAX_MATERIALS: usize = 4096;
-/// Colour map candidates kept per material. Real ones have one or two.
-const MAX_COLOUR_MAPS: usize = 16;
+/// Colour map candidates kept per material. Real ones reach 26: the scan
+/// runs on into the materials after it.
+const MAX_COLOUR_MAPS: usize = 256;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bone {
@@ -318,11 +319,14 @@ fn colour_maps(r: &Reader, block: usize) -> Result<Vec<u32>, String> {
         }
     }
     let end = (bind + 0x4000).min(r.0.len().saturating_sub(12));
+    // A set for the duplicate check: a list searched at each of the 4,096
+    // steps made every material cost millions of compares.
+    let mut seen: std::collections::HashSet<u32> = out.iter().copied().collect();
     let mut at = bind;
     while at < end && out.len() < MAX_COLOUR_MAPS {
         if r.u32(at)? == 1 && r.u32(at + 4)? == 0 {
             let sno = r.u32(at + 8)?;
-            if sno != 0 && sno != u32::MAX && !out.contains(&sno) {
+            if sno != 0 && sno != u32::MAX && seen.insert(sno) {
                 out.push(sno);
             }
         }

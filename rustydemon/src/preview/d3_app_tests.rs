@@ -494,9 +494,5 @@ fn a_material_keeps_only_its_first_few_colour_map_candidates() {
     e.resize(144, 0);
     b.table(0x1b4, 1, &e);
     let app = parse(&b.b).unwrap();
-    assert!(
-        app.materials[0].colour_maps.len() <= 16,
-        "{}",
-        app.materials[0].colour_maps.len()
-    );
+    assert_eq!(app.materials[0].colour_maps.len(), 256);
 }
