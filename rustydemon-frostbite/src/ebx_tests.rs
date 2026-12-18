@@ -117,3 +117,91 @@ fn a_reference_outside_the_file_is_an_error_not_a_panic() {
     raw[at..at + 4].copy_from_slice(&9u32.to_le_bytes());
     assert!(Ebx::parse(&raw).is_err());
 }
+
+// ── Hostile descriptions ─────────────────────────────────────────────────────
+
+use crate::fixture::{ebx_file, EbxField, EbxParts, EbxType};
+
+/// One instance of type 0, sixteen bytes of zeros, and nothing else.
+fn one_instance(fields: &[EbxField], types: &[EbxType], arrays: &[(u32, u32, u32)]) -> Vec<u8> {
+    ebx_file(&EbxParts {
+        imports: &[],
+        fields,
+        types,
+        runs: &[(0, 1)],
+        runs_with_ids: 0,
+        arrays,
+        strings: &[],
+        payload: &[0; 16],
+        array_data: &[0; 16],
+    })
+}
+
+/// Parse on a thread with a small stack, so a runaway recursion shows as a
+/// failed test instead of taking the whole run down.
+fn parse_small(raw: Vec<u8>) -> std::thread::Result<Result<Ebx>> {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || Ebx::parse(&raw))
+        .unwrap()
+        .join()
+}
+
+#[test]
+fn an_array_of_itself_is_an_error_not_a_stack_overflow() {
+    // Array 0 holds one element, which is array 0.
+    let fields = [("A", 0x04, 1, 0), ("member", 0x04, 1, 0)];
+    let types = [("Holder", 0, 1, 8, 8), ("Self-Array", 1, 1, 4, 4)];
+    let got = parse_small(one_instance(&fields, &types, &[(0, 1, 1)]));
+    assert!(matches!(got, Ok(Err(_))));
+}
+
+#[test]
+fn types_that_each_hold_two_of_the_next_stop_soon() {
+    // Sixty levels of two fields each: 2^60 objects if nothing stops it.
+    let names: Vec<&'static str> = (0..61)
+        .map(|i| &*Box::leak(format!("T{i}").into_boxed_str()))
+        .collect();
+    let mut fields = vec![];
+    let mut types = vec![];
+    for i in 0..60u16 {
+        fields.push(("a", 0x00, i + 1, 0));
+        fields.push(("b", 0x00, i + 1, 0));
+        types.push((names[i as usize], u32::from(i) * 2, 2, 4, 4));
+    }
+    fields.push(("v", 0x10, 0, 0));
+    types.push((names[60], 120, 1, 4, 4));
+    let began = std::time::Instant::now();
+    let got = parse_small(one_instance(&fields, &types, &[]));
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    assert!(matches!(got, Ok(Err(_))));
+}
+
+#[test]
+fn an_array_of_empty_elements_with_a_huge_count_is_an_error() {
+    let fields = [("A", 0x04, 1, 0), ("member", 0x00, 2, 0)];
+    let types = [
+        ("Holder", 0, 1, 8, 8),
+        ("Empty-Array", 1, 1, 4, 4),
+        ("Empty", 2, 0, 1, 0),
+    ];
+    let got = parse_small(one_instance(&fields, &types, &[(0, u32::MAX, 1)]));
+    assert!(matches!(got, Ok(Err(_))));
+}
+
+#[test]
+fn runs_of_empty_instances_with_huge_counts_are_an_error() {
+    let raw = ebx_file(&EbxParts {
+        imports: &[],
+        fields: &[],
+        types: &[("Empty", 0, 0, 1, 0)],
+        runs: &[(0, u16::MAX); 4096],
+        runs_with_ids: 0,
+        arrays: &[],
+        strings: &[],
+        payload: &[],
+        array_data: &[],
+    });
+    let got = parse_small(raw);
+    assert!(matches!(got, Ok(Err(_))));
+}

@@ -468,14 +468,10 @@ fn ebx_hash(name: &str) -> u32 {
 /// `Tag` is aligned to four bytes, which the format treats specially: its
 /// field offsets count from eight bytes before the instance.
 pub fn ebx_material() -> Vec<u8> {
-    // (name, kind, type it refers to, offset)
-    type Field = (&'static str, u16, u16, u32);
-    // (name, first field, field count, alignment, size)
-    type Type = (&'static str, u32, u8, u8, u16);
     const NAMED: u16 = 0;
     const MODE: u16 = 2;
     const FLOATS: u16 = 3;
-    let fields: [Field; 16] = [
+    let fields: [EbxField; 16] = [
         ("Name", 0x07, 0, 0),  // Named
         ("$", 0x00, NAMED, 0), // Material
         ("Weight", 0x13, 0, 8),
@@ -493,20 +489,13 @@ pub fn ebx_material() -> Vec<u8> {
         ("Value", 0x10, 0, 8),  // Tag
         ("Unused", 0x10, 0, 0),
     ];
-    let types: [Type; 5] = [
+    let types: [EbxType; 5] = [
         ("Named", 0, 1, 8, 8),
         ("Material", 1, 10, 8, 56),
         ("Mode", 11, 2, 4, 4),
         ("Float-Array", 13, 1, 4, 4),
         ("Tag", 14, 1, 4, 12),
     ];
-    let mut names = Vec::new();
-    for name in fields.iter().map(|f| f.0).chain(types.iter().map(|t| t.0)) {
-        names.extend(name.as_bytes());
-        names.push(0);
-    }
-    names.resize(names.len().next_multiple_of(16), 0);
-
     let strings = b"body\0\0\0\0\0\0\0\0\0\0\0\0"; // sixteen bytes, to keep what follows aligned
     let mut payload = Vec::new();
     payload.extend(EBX_INSTANCE);
@@ -527,18 +516,67 @@ pub fn ebx_material() -> Vec<u8> {
     arrays.extend(1.0f32.to_le_bytes());
     arrays.extend(0.25f32.to_le_bytes());
 
+    ebx_file(&EbxParts {
+        imports: &[(EBX_IMPORT_FILE, EBX_IMPORT_INSTANCE)],
+        fields: &fields,
+        types: &types,
+        runs: &[(1, 1), (4, 2)],
+        runs_with_ids: 1,
+        arrays: &[(0, 2, u32::from(FLOATS))],
+        strings,
+        payload: &payload,
+        array_data: &arrays,
+    })
+}
+
+/// A field: (name, kind, type it refers to, offset).
+pub type EbxField = (&'static str, u16, u16, u32);
+/// A type: (name, first field, field count, alignment, size).
+pub type EbxType = (&'static str, u32, u8, u8, u16);
+
+/// Everything an asset description is made of, to put together.
+pub struct EbxParts<'a> {
+    pub imports: &'a [([u8; 16], [u8; 16])],
+    pub fields: &'a [EbxField],
+    pub types: &'a [EbxType],
+    /// (type, how many instances)
+    pub runs: &'a [(u16, u16)],
+    pub runs_with_ids: u16,
+    /// (offset in the array data, count, type)
+    pub arrays: &'a [(u32, u32, u32)],
+    pub strings: &'a [u8],
+    pub payload: &'a [u8],
+    pub array_data: &'a [u8],
+}
+
+/// An asset description laid out as the game lays them out.
+pub fn ebx_file(p: &EbxParts) -> Vec<u8> {
+    let mut names = Vec::new();
+    for name in p
+        .fields
+        .iter()
+        .map(|f| f.0)
+        .chain(p.types.iter().map(|t| t.0))
+    {
+        names.extend(name.as_bytes());
+        names.push(0);
+    }
+    names.resize(names.len().next_multiple_of(16), 0);
+
     let mut body = Vec::new();
-    body.extend(EBX_IMPORT_FILE);
-    body.extend(EBX_IMPORT_INSTANCE);
+    for (file, instance) in p.imports {
+        body.extend(file);
+        body.extend(instance);
+    }
     body.extend(&names);
-    for (name, kind, refers, offset) in fields {
+    for &(name, kind, refers, offset) in p.fields {
         body.extend(ebx_hash(name).to_le_bytes());
         body.extend((kind << 4).to_le_bytes());
         body.extend(refers.to_le_bytes());
         body.extend(offset.to_le_bytes());
         body.extend(0u32.to_le_bytes());
     }
-    for (name, first, count, align, size) in types {
+    for &(name, first, count, align, size) in p.types {
         body.extend(ebx_hash(name).to_le_bytes());
         body.extend(first.to_le_bytes());
         body.extend([count, align]);
@@ -546,36 +584,38 @@ pub fn ebx_material() -> Vec<u8> {
         body.extend(size.to_le_bytes());
         body.extend(0u16.to_le_bytes());
     }
-    for (type_index, count) in [(1u16, 1u16), (4, 2)] {
+    for &(type_index, count) in p.runs {
         body.extend(type_index.to_le_bytes());
         body.extend(count.to_le_bytes());
     }
     body.resize(body.len().next_multiple_of(16), 0);
-    body.extend(0u32.to_le_bytes()); // the one array: offset, count, type
-    body.extend(2u32.to_le_bytes());
-    body.extend(u32::from(FLOATS).to_le_bytes());
+    for &(offset, count, kind) in p.arrays {
+        body.extend(offset.to_le_bytes());
+        body.extend(count.to_le_bytes());
+        body.extend(kind.to_le_bytes());
+    }
     body.resize(body.len().next_multiple_of(16), 0);
 
     let strings_at = 64 + body.len();
     let mut b = vec![0xCE, 0xD1, 0xB2, 0x0F];
     b.extend((strings_at as u32).to_le_bytes());
-    b.extend(((strings.len() + payload.len() + arrays.len()) as u32).to_le_bytes());
-    b.extend(1u32.to_le_bytes()); // imports
-    b.extend(2u16.to_le_bytes()); // instance runs
-    b.extend(1u16.to_le_bytes()); // runs whose instances carry an id
-    b.extend(2u16.to_le_bytes()); // distinct types among the instances
-    b.extend((types.len() as u16).to_le_bytes());
-    b.extend((fields.len() as u16).to_le_bytes());
+    b.extend(((p.strings.len() + p.payload.len() + p.array_data.len()) as u32).to_le_bytes());
+    b.extend((p.imports.len() as u32).to_le_bytes());
+    b.extend((p.runs.len() as u16).to_le_bytes());
+    b.extend(p.runs_with_ids.to_le_bytes());
+    b.extend((p.runs.len() as u16).to_le_bytes()); // distinct types among the instances
+    b.extend((p.types.len() as u16).to_le_bytes());
+    b.extend((p.fields.len() as u16).to_le_bytes());
     b.extend((names.len() as u16).to_le_bytes());
-    b.extend((strings.len() as u32).to_le_bytes());
-    b.extend(1u32.to_le_bytes()); // arrays
-    b.extend((payload.len() as u32).to_le_bytes());
+    b.extend((p.strings.len() as u32).to_le_bytes());
+    b.extend((p.arrays.len() as u32).to_le_bytes());
+    b.extend((p.payload.len() as u32).to_le_bytes());
     b.extend(EBX_FILE);
     b.resize(64, 0);
     b.extend(body);
-    b.extend(strings);
-    b.extend(payload);
-    b.extend(arrays);
+    b.extend(p.strings);
+    b.extend(p.payload);
+    b.extend(p.array_data);
     b
 }
 
