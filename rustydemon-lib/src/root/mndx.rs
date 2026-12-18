@@ -28,6 +28,93 @@ const MNDX_SIGNATURE: u32 = 0x5844_4E4D; // 'MNDX'
 /// Bytes one root entry takes in the file: flags, content key, size.
 const MNDX_ENTRY_BYTES: u64 = 4 + 16 + 4;
 const MAR_SIGNATURE: u32 = 0x0052_414D; // 'MAR\0'
+/// How many MAR databases may hold one another. Real roots nest one or two.
+const MAX_MAR_NESTING: usize = 8;
+/// The longest path a walk of the trie may build.
+const MAX_PATH_LEN: usize = 4096;
+/// The most files one database may list.
+const MAX_MAR_FILES: usize = 16 << 20;
+/// Steps one enumeration of a database may take. StarCraft II's takes a
+/// few million.
+const ENUMERATE_STEPS: u64 = 1 << 31;
+/// Steps one name lookup may take.
+const FIND_STEPS: u64 = 1 << 20;
+
+/// The trie below is a port of CascLib, and every number it indexes with
+/// comes from the file. Its tables are [`Checked`]: a read past the end
+/// gives zero and marks the walk as gone wrong, and every loop spends a
+/// step from a budget. A walk that went wrong ends in an error.
+mod walk {
+    use std::cell::Cell;
+
+    thread_local! {
+        static WRONG: Cell<bool> = const { Cell::new(false) };
+        static STEPS: Cell<u64> = const { Cell::new(u64::MAX) };
+    }
+
+    /// Start a walk that may take `steps` steps.
+    pub fn begin(steps: u64) {
+        WRONG.with(|w| w.set(false));
+        STEPS.with(|s| s.set(steps));
+    }
+
+    pub fn fail() {
+        WRONG.with(|w| w.set(true));
+    }
+
+    /// Whether nothing has gone wrong since [`begin`].
+    pub fn ok() -> bool {
+        !WRONG.with(Cell::get)
+    }
+
+    /// Spend a step: false once the walk went wrong or the budget is gone.
+    pub fn step() -> bool {
+        if !ok() {
+            return false;
+        }
+        STEPS.with(|s| match s.get().checked_sub(1) {
+            Some(left) => {
+                s.set(left);
+                true
+            }
+            None => {
+                fail();
+                false
+            }
+        })
+    }
+}
+
+/// A table read from the file, indexed by numbers from the file.
+struct Checked<T> {
+    items: Vec<T>,
+    zero: T,
+}
+
+impl<T: Default> From<Vec<T>> for Checked<T> {
+    fn from(items: Vec<T>) -> Self {
+        Checked {
+            items,
+            zero: T::default(),
+        }
+    }
+}
+
+impl<T> std::ops::Index<usize> for Checked<T> {
+    type Output = T;
+    fn index(&self, at: usize) -> &T {
+        self.items.get(at).unwrap_or_else(|| {
+            walk::fail();
+            &self.zero
+        })
+    }
+}
+
+impl<T> Checked<T> {
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+}
 
 /// Find the position of the `rank`-th set bit in an 8-bit value.
 /// Returns 7 if fewer than `rank + 1` bits are set (matching CascLib behavior).
@@ -140,7 +227,7 @@ fn popcount32(v: u32) -> u32 {
 
 // ── Triplet ──────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Triplet {
     base_value: i32,
     value2: i32,
@@ -165,12 +252,12 @@ fn read_array_triplet(r: &mut Cursor<&[u8]>) -> Result<Vec<Triplet>, CascError> 
 
 /// Compressed sparse bit array with rank/select queries.
 struct TSparseArray {
-    item_bits: Vec<u32>,
+    item_bits: Checked<u32>,
     total_item_count: i32,
     valid_item_count: i32,
-    base_values: Vec<Triplet>,
-    array_dwords_38: Vec<i32>,
-    array_dwords_50: Vec<i32>,
+    base_values: Checked<Triplet>,
+    array_dwords_38: Checked<i32>,
+    array_dwords_50: Checked<i32>,
 }
 
 impl TSparseArray {
@@ -183,12 +270,12 @@ impl TSparseArray {
         let array_dwords_38 = read_array_i32(r)?;
         let array_dwords_50 = read_array_i32(r)?;
         Ok(TSparseArray {
-            item_bits,
+            item_bits: item_bits.into(),
             total_item_count,
             valid_item_count,
-            base_values,
-            array_dwords_38,
-            array_dwords_50,
+            base_values: base_values.into(),
+            array_dwords_38: array_dwords_38.into(),
+            array_dwords_50: array_dwords_50.into(),
         })
     }
 
@@ -216,7 +303,7 @@ impl TSparseArray {
 
         let dword_index = (index >> 5) as usize;
         if (index & 0x20) != 0 {
-            base += popcount32(self.item_bits[dword_index - 1]) as i32;
+            base += popcount32(self.item_bits[dword_index.wrapping_sub(1)]) as i32;
         }
 
         let bit_mask = (1u32 << (index as u32 & 0x1F)).wrapping_sub(1);
@@ -243,6 +330,9 @@ impl TSparseArray {
             let mut edi = eax << 9;
             let mut ebx = edi - tri.base_value + 0x200;
             while edx >= ebx {
+                if !walk::step() {
+                    return 0;
+                }
                 edi += 0x200;
                 tri = self.base_values[i];
                 ebx = edi - tri.base_value + 0x200;
@@ -251,6 +341,9 @@ impl TSparseArray {
             }
         } else {
             while (eax + 1) < bound {
+                if !walk::step() {
+                    return 0;
+                }
                 let mid = (bound + eax) >> 1;
                 let ebx = (mid << 9) - self.base_values[mid as usize].base_value;
                 if edx < ebx {
@@ -374,12 +467,18 @@ impl TSparseArray {
             let mut tri = self.base_values[i];
             i += 1;
             while edx >= tri.base_value {
+                if !walk::step() {
+                    return 0;
+                }
                 tri = self.base_values[i];
                 eax += 1;
                 i += 1;
             }
         } else {
             while (eax + 1) < bound {
+                if !walk::step() {
+                    return 0;
+                }
                 let mid = (bound + eax) >> 1;
                 if edx < self.base_values[mid as usize].base_value {
                     bound = mid;
@@ -479,7 +578,7 @@ impl TSparseArray {
 
 /// Variable-bit-width packed integer array.
 struct TBitEntryArray {
-    data: Vec<u32>,
+    data: Checked<u32>,
     bits_per_entry: i32,
     entry_bit_mask: u32,
     #[allow(dead_code)]
@@ -494,7 +593,7 @@ impl TBitEntryArray {
         let entry_bit_mask = read_i32(r)? as u32;
         let total_entries = read_i64(r)?;
         Ok(TBitEntryArray {
-            data,
+            data: data.into(),
             bits_per_entry,
             entry_bit_mask,
             total_entries,
@@ -520,7 +619,7 @@ impl TBitEntryArray {
 
 // ── NameFrag ─────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct NameFrag {
     item_index: i32,
     next_index: i32,
@@ -546,7 +645,7 @@ fn read_array_name_frag(r: &mut Cursor<&[u8]>) -> Result<Vec<NameFrag>, CascErro
 /// Name fragment storage: a byte array of concatenated fragments with optional
 /// end-of-fragment markers tracked in a sparse array.
 struct TNameIndexStruct {
-    name_fragments: Vec<u8>,
+    name_fragments: Checked<u8>,
     fragment_ends: TSparseArray,
 }
 
@@ -555,7 +654,7 @@ impl TNameIndexStruct {
         let name_fragments = read_array_u8(r)?;
         let fragment_ends = TSparseArray::read(r)?;
         Ok(TNameIndexStruct {
-            name_fragments,
+            name_fragments: name_fragments.into(),
             fragment_ends,
         })
     }
@@ -667,6 +766,10 @@ impl TNameIndexStruct {
         } else {
             let mut offs = frag_offs as usize;
             loop {
+                if !walk::step() || result.len() >= MAX_PATH_LEN {
+                    walk::fail();
+                    return;
+                }
                 if offs >= self.name_fragments.len() {
                     break;
                 }
@@ -739,17 +842,30 @@ struct MARFileNameDB {
     struct68_00: TSparseArray,
     file_name_indexes: TSparseArray,
     struct68_d0: TSparseArray,
-    frgm_dist_lo_bits: Vec<u8>,
+    frgm_dist_lo_bits: Checked<u8>,
     frgm_dist_hi_bits: TBitEntryArray,
     index_struct_174: TNameIndexStruct,
     next_db: Option<Box<MARFileNameDB>>,
-    name_frag_table: Vec<NameFrag>,
+    name_frag_table: Checked<NameFrag>,
     name_frag_index_mask: i32,
     field_214: i32,
 }
 
 impl MARFileNameDB {
     fn read(r: &mut Cursor<&[u8]>, check_signature: bool) -> Result<Self, CascError> {
+        Self::read_nested(r, check_signature, 0)
+    }
+
+    fn read_nested(
+        r: &mut Cursor<&[u8]>,
+        check_signature: bool,
+        depth: usize,
+    ) -> Result<Self, CascError> {
+        if depth > MAX_MAR_NESTING {
+            return Err(CascError::InvalidData(format!(
+                "MAR databases nested more than {MAX_MAR_NESTING} deep"
+            )));
+        }
         if check_signature {
             let sig = read_u32(r)?;
             if sig != MAR_SIGNATURE {
@@ -767,7 +883,7 @@ impl MARFileNameDB {
         let index_struct_174 = TNameIndexStruct::read(r)?;
 
         let next_db = if struct68_d0.valid_item_count != 0 && index_struct_174.count() == 0 {
-            Some(Box::new(MARFileNameDB::read(r, false)?))
+            Some(Box::new(MARFileNameDB::read_nested(r, false, depth + 1)?))
         } else {
             None
         };
@@ -781,11 +897,11 @@ impl MARFileNameDB {
             struct68_00,
             file_name_indexes,
             struct68_d0,
-            frgm_dist_lo_bits,
+            frgm_dist_lo_bits: frgm_dist_lo_bits.into(),
             frgm_dist_hi_bits,
             index_struct_174,
             next_db,
-            name_frag_table,
+            name_frag_table: name_frag_table.into(),
             name_frag_index_mask,
             field_214,
         })
@@ -849,6 +965,9 @@ impl MARFileNameDB {
         let mut hi_bits_index: i32 = -1;
 
         loop {
+            if !walk::step() {
+                return false;
+            }
             if self.struct68_d0.contains(state.item_index) {
                 if hi_bits_index == -1 {
                     hi_bits_index = self.struct68_d0.get_item_value(state.item_index);
@@ -894,6 +1013,9 @@ impl MARFileNameDB {
         let mut edi = dw_key;
 
         loop {
+            if !walk::step() {
+                return false;
+            }
             let nf = self.name_frag_table[(edi & self.name_frag_index_mask) as usize];
             if edi == nf.next_index {
                 if !Self::is_single_char(nf.frag_offs) {
@@ -966,6 +1088,10 @@ impl MARFileNameDB {
         let mut key = arg_4;
 
         loop {
+            if !walk::step() || result.len() >= MAX_PATH_LEN {
+                walk::fail();
+                return;
+            }
             let nf = self.name_frag_table[(key & self.name_frag_index_mask) as usize];
             if key == nf.next_index {
                 if !Self::is_single_char(nf.frag_offs) {
@@ -1010,6 +1136,9 @@ impl MARFileNameDB {
         let mut key = arg_4;
 
         loop {
+            if !walk::step() {
+                return false;
+            }
             let nf = self.name_frag_table[(key & self.name_frag_index_mask) as usize];
             if key == nf.next_index {
                 if !Self::is_single_char(nf.frag_offs) {
@@ -1122,6 +1251,9 @@ impl MARFileNameDB {
         let mut var_4: i32 = -1;
 
         loop {
+            if !walk::step() {
+                return false;
+            }
             if self.struct68_d0.contains(state.item_index) {
                 if var_4 == -1 {
                     var_4 = self.struct68_d0.get_item_value(state.item_index);
@@ -1170,6 +1302,9 @@ impl MARFileNameDB {
 
         if !name.is_empty() {
             while state.char_index < state.mask.len() {
+                if !walk::step() {
+                    return None;
+                }
                 if !self.check_next_path_fragment(&mut state) {
                     return None;
                 }
@@ -1194,6 +1329,9 @@ impl MARFileNameDB {
             state.init_search_buffers();
 
             while state.char_index < state.mask.len() {
+                if !walk::step() {
+                    return false;
+                }
                 if !self.search_initial_with_copy(state) {
                     state.phase = SearchPhase::Finished;
                     return false;
@@ -1217,6 +1355,10 @@ impl MARFileNameDB {
         }
 
         loop {
+            if !walk::step() || state.result.len() >= MAX_PATH_LEN {
+                walk::fail();
+                return false;
+            }
             if state.item_count == state.path_stops.len() {
                 let last = &state.path_stops[state.path_stops.len() - 1];
                 let collision_index = self.struct68_00.select_zeros(last.item_index) + 1;
@@ -1289,14 +1431,44 @@ impl MARFileNameDB {
     }
 
     /// Enumerate all files, returning `(file_name_index, path)` pairs.
-    fn enumerate_all_files(&self) -> Vec<(i32, String)> {
+    fn enumerate_all_files(&self) -> Result<Vec<(i32, String)>, CascError> {
+        self.enumerate_within(ENUMERATE_STEPS)
+    }
+
+    /// Enumerate all files in at most `steps` steps of the walk.
+    fn enumerate_within(&self, steps: u64) -> Result<Vec<(i32, String)>, CascError> {
+        walk::begin(steps);
         let mut results = Vec::new();
         let mut state = SearchState::new(b"");
         while self.enumerate_step(&mut state) {
+            if results.len() >= MAX_MAR_FILES {
+                walk::fail();
+                break;
+            }
             let path = String::from_utf8_lossy(&state.result).into_owned();
             results.push((state.found_index, path));
         }
-        results
+        if walk::ok() {
+            Ok(results)
+        } else {
+            Err(CascError::InvalidData(
+                "MAR file name database points outside its own tables".into(),
+            ))
+        }
+    }
+
+    /// Look up one name: `Ok(None)` when it is not there, an error when
+    /// the walk went outside the tables.
+    fn find(&self, name: &[u8]) -> Result<Option<i32>, CascError> {
+        walk::begin(FIND_STEPS);
+        let found = self.find_file(name);
+        if walk::ok() {
+            Ok(found)
+        } else {
+            Err(CascError::InvalidData(
+                "MAR file name lookup points outside its own tables".into(),
+            ))
+        }
     }
 }
 
@@ -1411,7 +1583,7 @@ impl MndxRootHandler {
         }
 
         // ── Enumerate packages from MAR[0] ──────────────────────────────
-        let package_list = mar_files[0].enumerate_all_files();
+        let package_list = mar_files[0].enumerate_all_files()?;
         let mut packages: HashMap<i32, String> = HashMap::new();
         let mut package_locales: HashMap<i32, LocaleFlags> = HashMap::new();
 
@@ -1422,7 +1594,7 @@ impl MndxRootHandler {
         }
 
         // ── Enumerate all files from MAR[2] and resolve CKeys ───────────
-        let all_files = mar_files[2].enumerate_all_files();
+        let all_files = mar_files[2].enumerate_all_files()?;
         let mut entries_by_hash: HashMap<u64, Vec<RootEntry>> = HashMap::new();
         let mut file_paths: HashMap<u64, String> = HashMap::new();
 
@@ -1457,18 +1629,17 @@ impl MndxRootHandler {
                 Some(p) => p,
                 None => continue,
             };
-            let stripped_start = pkg_path.len() + 1;
-            if stripped_start >= file_path.len() {
+            let Some(stripped) = strip_package(file_path, pkg_path) else {
                 n_no_strip += 1;
                 continue;
-            }
-            let stripped = &file_path[stripped_start..];
+            };
 
             // MAR entries are stored case-sensitive. Try the name as-is first,
             // then lowercase as a fallback (CascLib SC2 assets use lowercase).
-            let fni = mar_files[1]
-                .find_file(stripped.as_bytes())
-                .or_else(|| mar_files[1].find_file(stripped.to_lowercase().as_bytes()));
+            let fni = mar_files[1].find(stripped.as_bytes())?.map_or_else(
+                || mar_files[1].find(stripped.to_lowercase().as_bytes()),
+                |f| Ok(Some(f)),
+            )?;
             let fni = match fni {
                 Some(f) => f,
                 None => {
@@ -1580,7 +1751,10 @@ fn find_mndx_package(file_path: &str, packages: &HashMap<i32, String>) -> Option
 
     for (&key, pkg_path) in packages {
         let pkg_len = pkg_path.len();
-        if pkg_len < file_path.len() && pkg_len > best_len && file_path[..pkg_len] == **pkg_path {
+        if pkg_len < file_path.len()
+            && pkg_len > best_len
+            && file_path.as_bytes().starts_with(pkg_path.as_bytes())
+        {
             best_key = Some(key);
             best_len = pkg_len;
         }
@@ -1589,17 +1763,26 @@ fn find_mndx_package(file_path: &str, packages: &HashMap<i32, String>) -> Option
     best_key
 }
 
+/// `file_path` with `pkg_path` and the separator after it taken off, or
+/// `None` when nothing is left or the cut would split a character.
+fn strip_package<'a>(file_path: &'a str, pkg_path: &str) -> Option<&'a str> {
+    let rest = file_path.get(pkg_path.len().checked_add(1)?..)?;
+    (file_path.as_bytes().starts_with(pkg_path.as_bytes()) && !rest.is_empty()).then_some(rest)
+}
+
 /// Detect the locale from a package path by looking for a 4-character locale
 /// code before `.sc2data`, `.sc2assets`, `.stormdata`, or `.stormassets`.
 fn detect_package_locale(path: &str) -> LocaleFlags {
     let lower = path.to_lowercase();
     for suffix in &[".sc2data", ".sc2assets", ".stormdata", ".stormassets"] {
         if let Some(pos) = lower.find(suffix) {
-            if pos >= 4 {
-                let code = &lower[pos - 4..pos];
-                if let Some(locale) = locale_from_code(code) {
-                    return locale;
-                }
+            // By bytes: the four before the suffix may cut a character.
+            let code = pos
+                .checked_sub(4)
+                .and_then(|start| lower.as_bytes().get(start..pos))
+                .and_then(|b| std::str::from_utf8(b).ok());
+            if let Some(locale) = code.and_then(locale_from_code) {
+                return locale;
             }
         }
     }
@@ -1632,14 +1815,14 @@ mod fragment_offset_tests {
     /// Fragments with no end markers: each one ends at a NUL.
     fn fragments(bytes: &[u8]) -> TNameIndexStruct {
         TNameIndexStruct {
-            name_fragments: bytes.to_vec(),
+            name_fragments: bytes.to_vec().into(),
             fragment_ends: TSparseArray {
-                item_bits: Vec::new(),
+                item_bits: Vec::new().into(),
                 total_item_count: 0,
                 valid_item_count: 0,
-                base_values: Vec::new(),
-                array_dwords_38: Vec::new(),
-                array_dwords_50: Vec::new(),
+                base_values: Vec::new().into(),
+                array_dwords_38: Vec::new().into(),
+                array_dwords_50: Vec::new().into(),
             },
         }
     }
@@ -1682,6 +1865,108 @@ mod tests {
         out.extend_from_slice(bytes);
         out.resize(out.len().next_multiple_of(8), 0);
         out
+    }
+
+    /// A sparse array with nothing in it but its counts.
+    fn empty_sparse(valid: i32) -> Vec<u8> {
+        let mut out = stored(&[]);
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(&valid.to_le_bytes());
+        for _ in 0..3 {
+            out.extend(stored(&[]));
+        }
+        out
+    }
+
+    /// One MAR level with no name fragments that says another follows.
+    fn nesting_level() -> Vec<u8> {
+        let mut out = empty_sparse(0);
+        out.extend(empty_sparse(0));
+        out.extend(empty_sparse(1));
+        out.extend(stored(&[]));
+        out.extend(stored(&[]));
+        out.extend_from_slice(&[0; 16]);
+        out.extend(stored(&[]));
+        out.extend(empty_sparse(0));
+        out
+    }
+
+    #[test]
+    fn databases_nested_deeper_than_any_real_one_are_an_error() {
+        let data = nesting_level().repeat(20_000);
+        let mut r = Cursor::new(data.as_slice());
+        assert!(MARFileNameDB::read(&mut r, false).is_err());
+    }
+
+    fn sparse(bits: Vec<u32>) -> TSparseArray {
+        TSparseArray {
+            item_bits: bits.into(),
+            total_item_count: 0,
+            valid_item_count: 0,
+            base_values: Vec::new().into(),
+            array_dwords_38: Vec::new().into(),
+            array_dwords_50: Vec::new().into(),
+        }
+    }
+
+    fn database(name_frag_table: Vec<NameFrag>, next_db: Option<MARFileNameDB>) -> MARFileNameDB {
+        MARFileNameDB {
+            struct68_00: sparse(vec![]),
+            file_name_indexes: sparse(vec![]),
+            struct68_d0: sparse(vec![]),
+            frgm_dist_lo_bits: Vec::new().into(),
+            frgm_dist_hi_bits: TBitEntryArray {
+                data: Vec::new().into(),
+                bits_per_entry: 0,
+                entry_bit_mask: 0,
+                total_entries: 0,
+            },
+            index_struct_174: TNameIndexStruct {
+                name_fragments: Vec::new().into(),
+                fragment_ends: sparse(vec![]),
+            },
+            name_frag_index_mask: name_frag_table.len() as i32 - 1,
+            name_frag_table: name_frag_table.into(),
+            next_db: next_db.map(Box::new),
+            field_214: 0,
+        }
+    }
+
+    #[test]
+    fn lookups_in_empty_tables_are_errors_not_panics() {
+        let db = database(vec![], None);
+        assert!(db.enumerate_all_files().is_err());
+        assert!(db.find(b"a").is_err());
+    }
+
+    #[test]
+    fn a_fragment_that_leads_back_to_itself_stops() {
+        let looped = NameFrag {
+            item_index: 5,
+            next_index: 5,
+            frag_offs: 0xFFFF_FF41u32 as i32,
+        };
+        let db = database(vec![looped], None);
+        walk::begin(1 << 20);
+        let mut path = Vec::new();
+        db.copy_path_fragment(&mut path, 5);
+        assert!(path.len() <= MAX_PATH_LEN, "{}", path.len());
+        assert!(!walk::ok());
+    }
+
+    #[test]
+    fn names_with_wide_characters_are_compared_by_bytes() {
+        let packages = HashMap::from([(1, "a".to_string())]);
+        assert_eq!(find_mndx_package("\u{e9}abc", &packages), None);
+        assert_eq!(
+            detect_package_locale("\u{fffd}abc.sc2data"),
+            LocaleFlags::ALL
+        );
+        assert_eq!(strip_package("a\u{e9}b", "a"), None);
+        assert_eq!(
+            strip_package("mods/x.sc2data/file", "mods/x.sc2data"),
+            Some("file")
+        );
     }
 
     #[test]

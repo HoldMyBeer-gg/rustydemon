@@ -50,7 +50,13 @@ fn decode_inner(
     // Optional header integrity check.
     if validate {
         let check_len = if has_header { header_size } else { data.len() };
-        let hash: [u8; 16] = Md5::digest(&data[..check_len]).into();
+        let Some(header) = data.get(..check_len) else {
+            return Err(CascError::Blte(format!(
+                "BLTE header of {check_len} bytes runs past the {} the block holds",
+                data.len()
+            )));
+        };
+        let hash: [u8; 16] = Md5::digest(header).into();
         if hash[..9] != ekey.0[..9] {
             return Err(CascError::HashMismatch(format!(
                 "BLTE header hash mismatch for ekey {ekey}"
@@ -234,11 +240,25 @@ pub(crate) fn read_within<R: Read>(
 
 // ── Block decoding ─────────────────────────────────────────────────────────────
 
+/// How many times an 'E' block may hold another. Real ones hold an 'N' or
+/// 'Z' block at once; every layer keeps a decrypted copy alive.
+const MAX_ENCRYPTION_DEPTH: usize = 4;
+
 fn decode_block(
     data: &[u8],
     block_idx: usize,
     out: &mut Vec<u8>,
     limit: usize,
+) -> Result<(), CascError> {
+    decode_block_at(data, block_idx, out, limit, 0)
+}
+
+fn decode_block_at(
+    data: &[u8],
+    block_idx: usize,
+    out: &mut Vec<u8>,
+    limit: usize,
+    depth: usize,
 ) -> Result<(), CascError> {
     if data.is_empty() {
         return Err(CascError::Blte(format!("block {block_idx} is empty")));
@@ -256,9 +276,14 @@ fn decode_block(
         }
         0x45 => {
             // 'E': encrypted; decrypt then recurse.
+            if depth >= MAX_ENCRYPTION_DEPTH {
+                return Err(CascError::Blte(format!(
+                    "block {block_idx} is encrypted more than {MAX_ENCRYPTION_DEPTH} times over"
+                )));
+            }
             let decrypted = decrypt_block(&data[1..], block_idx)?;
             if let Some(dec) = decrypted {
-                decode_block(&dec, block_idx, out, limit)?;
+                decode_block_at(&dec, block_idx, out, limit, depth + 1)?;
             } else {
                 // Key unknown: emit zeros for the expected size.
                 // (Caller may handle this differently if desired.)
@@ -363,6 +388,52 @@ fn decrypt_block(data: &[u8], block_idx: usize) -> Result<Option<Vec<u8>>, CascE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_header_size_past_the_data_is_an_error_when_hashes_are_checked() {
+        let mut data = BLTE_MAGIC.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0xFF; 4]);
+        assert!(decode(&data, &Md5Hash::default(), true).is_err());
+        data.extend_from_slice(&[0; 32]);
+        assert!(decode(&data, &Md5Hash::default(), true).is_err());
+    }
+
+    /// `inner` wrapped in `layers` Salsa20 'E' blocks under a key every
+    /// copy of the app has.
+    fn nested(inner: &[u8], layers: usize) -> Vec<u8> {
+        let name = 0xFB68_0CB6_A8BF_81F3u64;
+        let key = key_service::get_key(name).expect("a built-in key");
+        // Any IV does; one from the run keeps a fixed one out of the code.
+        let iv = std::process::id().to_le_bytes();
+        let mut block = inner.to_vec();
+        for _ in 0..layers {
+            let mut body = block.clone();
+            let mut full = [0u8; 8];
+            full[..4].copy_from_slice(&iv);
+            Salsa20::new(&key, &full).apply_keystream(&mut body);
+            block = vec![b'E', 8];
+            block.extend_from_slice(&name.to_le_bytes());
+            block.push(4);
+            block.extend_from_slice(&iv);
+            block.push(b'S');
+            block.extend_from_slice(&body);
+        }
+        block
+    }
+
+    #[test]
+    fn one_encrypted_layer_decodes() {
+        let mut out = Vec::new();
+        decode_block(&nested(b"Ncrab", 1), 0, &mut out, 1000).unwrap();
+        assert_eq!(out, b"crab");
+    }
+
+    #[test]
+    fn encryption_nested_without_end_is_an_error() {
+        // Each layer would keep its own copy of everything inside it.
+        let mut out = Vec::new();
+        assert!(decode_block(&nested(b"Ncrab", 1000), 0, &mut out, 1000).is_err());
+    }
 
     fn make_blte_n(payload: &[u8]) -> Vec<u8> {
         // BLTE with no header, single 'N' block.

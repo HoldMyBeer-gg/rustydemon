@@ -145,6 +145,11 @@ impl LocalIndexHandler {
                 break;
             }
 
+            // The name comes from the CDN config and becomes a file name:
+            // only a hash may, so it cannot lead out of `indices_dir`.
+            if !crate::config::is_config_key(hash) {
+                continue;
+            }
             let path = indices_dir.join(format!("{hash}.index"));
             // Missing and malformed files are both skipped silently: not
             // every archive listed in the CDN config ships a local index,
@@ -412,6 +417,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_archive_name_that_leads_out_of_the_indices_folder_is_not_read() {
+        let dir = scratch_dir("escape");
+        let indices = dir.join("indices");
+        fs::create_dir_all(&indices).unwrap();
+        fs::write(dir.join("outside.index"), index_file(&[([0xAA; 16], 4, 0)])).unwrap();
+
+        let mut handler = empty_handler(&dir);
+        let archives = vec!["../outside".to_string()];
+        let added = handler
+            .merge_archive_indices(&indices, &archives, 0)
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(added, 0);
+        assert!(handler.cdn_archive_location(&Md5Hash([0xAA; 16])).is_none());
     }
 
     #[test]

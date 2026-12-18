@@ -53,6 +53,17 @@ impl CdnFetcher {
         if cdn_path.is_empty() {
             return Err(CascError::Config("CdnFetcher: empty CDN path".into()));
         }
+        // Both come from the install's own files and go into every URL.
+        if let Some(bad) = hosts.iter().find(|h| !is_plain_host(h)) {
+            return Err(CascError::Config(format!(
+                "CdnFetcher: {bad:?} is not a host name or address"
+            )));
+        }
+        if !is_plain_cdn_path(&cdn_path) {
+            return Err(CascError::Config(format!(
+                "CdnFetcher: {cdn_path:?} is not a plain CDN path"
+            )));
+        }
 
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
@@ -105,7 +116,13 @@ impl CdnFetcher {
         if cached.exists() {
             return fs::read(&cached).map_err(|e| cdn_io_err(&cached, e));
         }
-        if at.size == 0 || at.archive.len() < 4 {
+        if !crate::config::is_config_key(&at.archive) {
+            return Err(CascError::Config(format!(
+                "CdnFetcher: archive name is not a 32-digit hash: {:?}",
+                at.archive
+            )));
+        }
+        if at.size == 0 {
             return Err(CascError::Config(format!(
                 "CdnFetcher: no usable archive location for {}",
                 ekey.to_hex()
@@ -267,6 +284,35 @@ fn cdn_io_err(path: &Path, e: io::Error) -> CascError {
     ))
 }
 
+/// A host name or address, with an optional port: letters, digits, dots,
+/// dashes and one colon. Nothing that could start a path, query, fragment
+/// or user part of a URL.
+fn is_plain_host(host: &str) -> bool {
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    !name.is_empty()
+        && name.len() <= 253
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && port.is_none_or(|p| p.parse::<u16>().is_ok())
+}
+
+/// A relative path of plain segments, like `tpr/wow`.
+fn is_plain_cdn_path(path: &str) -> bool {
+    path.len() <= 256
+        && path.split('/').all(|seg| {
+            !seg.is_empty()
+                && seg != "."
+                && seg != ".."
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -330,6 +376,41 @@ pub(crate) mod tests {
 
         assert!(!written, "the key was used as a path");
         assert!(got.is_err());
+    }
+
+    #[test]
+    fn an_archive_name_that_is_not_a_hash_is_refused_before_any_request() {
+        let fetcher = fetcher("127.0.0.1:1".into(), "badarchive");
+        for name in [
+            "a\u{e9}xx",
+            "../../../etc/passwd",
+            "c405cf87ca4ac10b3d7ae2d378ec1fd6?x=",
+        ] {
+            let at = CdnArchiveLocation {
+                archive: name.into(),
+                ..in_archive()
+            };
+            let got = fetcher.fetch_archive_range(&Md5Hash([0xFC; 16]), &at);
+            assert!(
+                got.unwrap_err().to_string().contains("not a 32-digit hash"),
+                "{name}"
+            );
+        }
+        let _ = fs::remove_dir_all(&fetcher.cache_dir);
+    }
+
+    #[test]
+    fn hosts_and_paths_that_would_change_the_request_are_refused() {
+        let cache = std::env::temp_dir().join("rd-cdn-never-made");
+        let new =
+            |host: &str, path: &str| CdnFetcher::new(vec![host.into()], path.into(), cache.clone());
+        assert!(new("level3.blizzard.com", "tpr/wow").is_ok());
+        assert!(new("127.0.0.1:8080", "tpr/wow").is_ok());
+        assert!(new("127.0.0.1:8080", "admin/reset?x=").is_err());
+        assert!(new("127.0.0.1:8080", "tpr/../admin").is_err());
+        assert!(new("user@evil.example", "tpr/wow").is_err());
+        assert!(new("evil.example/admin#", "tpr/wow").is_err());
+        assert!(new("level3.blizzard.com", "/tpr/wow").is_err());
     }
 
     fn in_archive() -> CdnArchiveLocation {

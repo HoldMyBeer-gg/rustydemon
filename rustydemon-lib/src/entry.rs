@@ -85,9 +85,10 @@ impl CascFolder {
 }
 
 fn walk_files_impl<'a>(folder: &'a CascFolder, out: &mut Vec<&'a CascFile>) {
-    out.extend(folder.files.values());
-    for sub in folder.folders.values() {
-        walk_files_impl(sub, out);
+    let mut todo = vec![folder];
+    while let Some(folder) = todo.pop() {
+        out.extend(folder.files.values());
+        todo.extend(folder.folders.values());
     }
 }
 
@@ -140,9 +141,15 @@ pub fn build_tree(entries: impl IntoIterator<Item = (u64, String, Option<u32>)>)
     root
 }
 
+/// The most components a path in the tree may have.
+const MAX_PATH_DEPTH: usize = 128;
+
 fn insert_path(root: &mut CascFolder, hash: u64, path: &str, fdid: Option<u32>) {
     let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
+    // Paths come from listfiles and archive tables. Real ones are a dozen
+    // folders deep; a path deeper than this would make a tree that deep,
+    // and walking or dropping it would run out of stack.
+    if parts.is_empty() || parts.len() > MAX_PATH_DEPTH {
         return;
     }
 
@@ -184,4 +191,25 @@ pub fn parse_listfile(content: &str) -> impl Iterator<Item = (String, Option<u32
 
         Some((line.to_string(), None))
     })
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_deeper_than_any_real_one_is_left_out_of_the_tree() {
+        let deep = "a/".repeat(200_000) + "x";
+        let tree = build_tree([
+            (1, deep, None),
+            (2, "Interface/Glues/crab.blp".into(), None),
+        ]);
+        assert_eq!(tree.walk_files().count(), 1);
+        assert!(tree
+            .navigate("interface/glues")
+            .unwrap()
+            .file("crab.blp")
+            .is_some());
+        drop(tree);
+    }
 }
