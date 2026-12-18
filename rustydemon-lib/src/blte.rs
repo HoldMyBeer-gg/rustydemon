@@ -403,7 +403,8 @@ mod tests {
     fn nested(inner: &[u8], layers: usize) -> Vec<u8> {
         let name = 0xFB68_0CB6_A8BF_81F3u64;
         let key = key_service::get_key(name).expect("a built-in key");
-        let iv = [1u8, 2, 3, 4];
+        // Any IV does; one from the run keeps a fixed one out of the code.
+        let iv = std::process::id().to_le_bytes();
         let mut block = inner.to_vec();
         for _ in 0..layers {
             let mut body = block.clone();
