@@ -40,6 +40,12 @@
 //! one, clamped to a minimum of 1×1. Requesting a level beyond the available
 //! range silently clamps to the last valid level.
 
+// Every number here comes from a file: no index or sum goes unchecked.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
 pub mod error;
 
 mod blp;
