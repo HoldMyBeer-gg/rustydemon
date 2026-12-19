@@ -11,6 +11,9 @@
 //! The current PreviewPlugin interface only hands us one file's bytes,
 //! so a full render will need a sibling-fetch hook added to the trait.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::io::Cursor;
 use std::sync::Arc;
 

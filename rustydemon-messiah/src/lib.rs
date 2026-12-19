@@ -39,6 +39,12 @@
 //! W bone weights, I bone indices), a component count, and a type letter
 //! (F f32, H f16, B byte).
 
+// Every number here comes from a file: no index or sum goes unchecked.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
 pub mod glossary;
 pub mod material;
 pub mod repository;
@@ -93,11 +99,13 @@ const SUBMESH_BOUNDS: usize = 52;
 /// Cheap check for a mesh object: the magic, then a vertex layout name
 /// where the first one belongs.
 pub fn looks_like_mesh(data: &[u8]) -> bool {
-    if data.len() < 32 || &data[..8] != MAGIC {
+    if data.len() < 32 || !data.starts_with(MAGIC) {
         return false;
     }
-    let len = u16::from_le_bytes([data[28], data[29]]) as usize;
-    data.get(30..30 + len)
+    let Some((len, rest)) = data.get(28..).and_then(|d| d.split_first_chunk::<2>()) else {
+        return false;
+    };
+    rest.get(..usize::from(u16::from_le_bytes(*len)))
         .and_then(|n| std::str::from_utf8(n).ok())
         .is_some_and(|n| n.starts_with("P3F"))
 }
@@ -112,14 +120,15 @@ struct Element {
 
 impl Element {
     fn size(self) -> usize {
-        self.count
-            * if self.kind == b'F' {
-                4
-            } else if self.kind == b'H' {
-                2
-            } else {
-                1
-            }
+        let width = if self.kind == b'F' {
+            4
+        } else if self.kind == b'H' {
+            2
+        } else {
+            1
+        };
+        // The count is 1 to 4.
+        self.count.saturating_mul(width)
     }
 }
 
@@ -131,23 +140,26 @@ fn parse_layout(name: &str) -> Result<(Vec<Element>, usize), MessiahError> {
     let mut elements = Vec::new();
     let mut offset = 0;
     for token in name.split('_') {
-        let b = token.as_bytes();
-        let ok = b.len() == 3
-            && b[0].is_ascii_uppercase()
-            && (b'1'..=b'4').contains(&b[1])
-            && matches!(b[2], b'F' | b'H' | b'B');
-        if !ok {
-            return Err(MessiahError::Malformed(format!(
-                "unknown vertex element {token:?} in {name:?}"
-            )));
-        }
-        let e = Element {
-            meaning: b[0],
-            count: (b[1] - b'0') as usize,
-            kind: b[2],
-            offset,
+        let e = match *token.as_bytes() {
+            [meaning, digit @ b'1'..=b'4', kind @ (b'F' | b'H' | b'B')]
+                if meaning.is_ascii_uppercase() =>
+            {
+                Element {
+                    meaning,
+                    count: usize::from(digit.saturating_sub(b'0')),
+                    kind,
+                    offset,
+                }
+            }
+            _ => {
+                return Err(MessiahError::Malformed(format!(
+                    "unknown vertex element {token:?} in {name:?}"
+                )))
+            }
         };
-        offset += e.size();
+        offset = offset
+            .checked_add(e.size())
+            .ok_or_else(|| MessiahError::Malformed(format!("layout {name:?} is too large")))?;
         elements.push(e);
     }
     Ok((elements, offset))
@@ -213,7 +225,9 @@ impl Mesh {
         }
         for s in &submeshes {
             let fits = |start: u32, count: u32, len: usize| {
-                u64::from(start) + u64::from(count) <= len as u64
+                u64::from(start)
+                    .checked_add(u64::from(count))
+                    .is_some_and(|end| end <= len as u64)
             };
             if !fits(s.start_index, s.index_count, indices.len())
                 || !fits(s.start_vertex, s.vertex_count, vertex_count)
@@ -238,7 +252,10 @@ impl Mesh {
             return Err(MessiahError::Malformed("UV count does not match".into()));
         }
 
-        let expected_end = r.pos + SUBMESH_BOUNDS * submesh_count;
+        let expected_end = SUBMESH_BOUNDS
+            .checked_mul(submesh_count)
+            .and_then(|n| r.pos.checked_add(n))
+            .ok_or_else(|| MessiahError::Malformed("submesh bounds are too large".into()))?;
         if expected_end != data.len() {
             return Err(MessiahError::Malformed(format!(
                 "mesh ends at byte {expected_end}, object is {} bytes",
@@ -272,7 +289,11 @@ fn read_plain(
     index_count: usize,
 ) -> Result<Decoded, MessiahError> {
     let wide = vertex_count > 0xFFFF;
-    let index_bytes = r.take(index_count * if wide { 4 } else { 2 })?;
+    let index_bytes = r.take(
+        index_count
+            .checked_mul(if wide { 4 } else { 2 })
+            .ok_or_else(|| MessiahError::Malformed(format!("{index_count} indices")))?,
+    )?;
     let indices: Vec<u32> = if wide {
         index_bytes
             .as_chunks::<4>()
@@ -292,8 +313,11 @@ fn read_plain(
     let mut positions = None;
     let mut uvs = None;
     for (_, elements, stride) in layouts {
-        let stream = r.take(stride * vertex_count)?;
+        let stream = r.take(stride.checked_mul(vertex_count).ok_or_else(|| {
+            MessiahError::Malformed(format!("{vertex_count} vertices of {stride} bytes"))
+        })?)?;
         let vertices = stream.chunks_exact(*stride);
+        let outside = || MessiahError::Malformed("vertex element runs past its vertex".into());
         for e in elements {
             match (e.meaning, e.count, e.kind) {
                 (b'P', 3, b'F') if positions.is_none() => {
@@ -301,13 +325,11 @@ fn read_plain(
                         vertices
                             .clone()
                             .map(|v| {
-                                [
-                                    f32_at(v, e.offset),
-                                    f32_at(v, e.offset + 4),
-                                    f32_at(v, e.offset + 8),
-                                ]
+                                let p = v.get(e.offset..)?;
+                                Some([f32_at(p, 0)?, f32_at(p, 4)?, f32_at(p, 8)?])
                             })
-                            .collect::<Vec<_>>(),
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(outside)?,
                     );
                 }
                 (b'T', 2, kind @ (b'F' | b'H')) if uvs.is_none() => {
@@ -322,8 +344,12 @@ fn read_plain(
                     uvs = Some(
                         vertices
                             .clone()
-                            .map(|v| [read(v, e.offset), read(v, e.offset + step)])
-                            .collect::<Vec<_>>(),
+                            .map(|v| {
+                                let t = v.get(e.offset..)?;
+                                Some([read(t, 0)?, read(t, step)?])
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(outside)?,
                     );
                 }
                 _ => {}
@@ -357,22 +383,14 @@ fn read_quantised(
                     e.count
                 )));
             }
-            let value =
-                |i: usize| scale.map_or(q[i] as f32, |(min, step)| min + q[i] as f32 * step);
+            let value = |raw: u32| scale.map_or(raw as f32, |(min, step)| min + raw as f32 * step);
             match (e.meaning, e.count) {
                 (b'P', 3) if positions.is_none() => {
-                    positions = Some(
-                        (0..vertex_count)
-                            .map(|v| [value(3 * v), value(3 * v + 1), value(3 * v + 2)])
-                            .collect(),
-                    );
+                    // The length check above makes this one chunk per vertex.
+                    positions = Some(q.as_chunks::<3>().0.iter().map(|c| c.map(value)).collect());
                 }
                 (b'T', 2) if uvs.is_none() => {
-                    uvs = Some(
-                        (0..vertex_count)
-                            .map(|v| [value(2 * v), value(2 * v + 1)])
-                            .collect(),
-                    );
+                    uvs = Some(q.as_chunks::<2>().0.iter().map(|c| c.map(value)).collect());
                 }
                 _ => {}
             }
@@ -393,7 +411,8 @@ fn read_packed(r: &mut Reader<'_>, float: bool) -> Result<Packed, MessiahError> 
     } else {
         None
     };
-    let bits = u32::from(r.take(1)?[0]);
+    let [bits] = r.array::<1>()?;
+    let bits = u32::from(bits);
     if bits > 32 {
         return Err(MessiahError::Malformed(format!("{bits} bits per value")));
     }
@@ -404,23 +423,27 @@ fn read_packed(r: &mut Reader<'_>, float: bool) -> Result<Packed, MessiahError> 
         .checked_mul(bits as usize)
         .filter(|_| count <= most)
         .ok_or_else(|| MessiahError::Malformed(format!("a run of {count} values")))?;
-    let bytes = r.take(packed.div_ceil(8))?;
+    let mut bytes = r.take(packed.div_ceil(8))?.iter();
     let mut values = Vec::with_capacity(count);
-    let (mut acc, mut held, mut i) = (0u64, 0u32, 0usize);
+    let (mut acc, mut held) = (0u64, 0u32);
     let mask = if bits == 32 {
         u64::from(u32::MAX)
     } else {
-        (1u64 << bits) - 1
+        (1u64 << bits).saturating_sub(1)
     };
     for _ in 0..count {
+        // Fewer than bits are held here, and bits is at most 32.
         while held < bits {
-            acc |= u64::from(bytes[i]) << held;
-            i += 1;
-            held += 8;
+            let byte = bytes
+                .next()
+                .ok_or_else(|| MessiahError::Malformed("packed run ends early".into()))?;
+            acc |= u64::from(*byte) << held;
+            held = held.saturating_add(8);
         }
         values.push((acc & mask) as u32);
         acc >>= bits;
-        held -= bits;
+        // At least bits are held here.
+        held = held.saturating_sub(bits);
     }
     let scale = range_min.map(|(range, min)| {
         let top = if bits == 0 { 1.0 } else { mask as f32 };
@@ -429,12 +452,19 @@ fn read_packed(r: &mut Reader<'_>, float: bool) -> Result<Packed, MessiahError> 
     Ok((values, scale))
 }
 
-fn f32_at(v: &[u8], o: usize) -> f32 {
-    f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]])
+fn f32_at(v: &[u8], o: usize) -> Option<f32> {
+    v.get(o..)?
+        .first_chunk::<4>()
+        .map(|b| f32::from_le_bytes(*b))
 }
 
-fn f16_at(v: &[u8], o: usize) -> f32 {
-    let h = u16::from_le_bytes([v[o], v[o + 1]]);
+fn f16_at(v: &[u8], o: usize) -> Option<f32> {
+    v.get(o..)?
+        .first_chunk::<2>()
+        .map(|b| f16_to_f32(u16::from_le_bytes(*b)))
+}
+
+fn f16_to_f32(h: u16) -> f32 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = i32::from((h >> 10) & 0x1f);
     let mant = f32::from(h & 0x3ff);
@@ -447,7 +477,8 @@ fn f16_at(v: &[u8], o: usize) -> f32 {
                 f32::NAN
             }
         }
-        _ => sign * (1.0 + mant / 1024.0) * 2f32.powi(exp - 15),
+        // The exponent is 1 to 30 here.
+        _ => sign * (1.0 + mant / 1024.0) * 2f32.powi(exp.saturating_sub(15)),
     }
 }
 
@@ -458,24 +489,27 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], MessiahError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .filter(|&e| e <= self.data.len())
-            .ok_or_else(|| MessiahError::Malformed(format!("truncated at byte {}", self.pos)))?;
-        let s = &self.data[self.pos..end];
+        let truncated = || MessiahError::Malformed(format!("truncated at byte {}", self.pos));
+        let end = self.pos.checked_add(n).ok_or_else(truncated)?;
+        let s = self.data.get(self.pos..end).ok_or_else(truncated)?;
         self.pos = end;
         Ok(s)
     }
 
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], MessiahError> {
+        let at = self.pos;
+        self.take(N)?
+            .first_chunk::<N>()
+            .copied()
+            .ok_or_else(|| MessiahError::Malformed(format!("truncated at byte {at}")))
+    }
+
     fn u16(&mut self) -> Result<u16, MessiahError> {
-        let b = self.take(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
+        Ok(u16::from_le_bytes(self.array()?))
     }
 
     fn u32(&mut self) -> Result<u32, MessiahError> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        Ok(u32::from_le_bytes(self.array()?))
     }
 
     fn f32(&mut self) -> Result<f32, MessiahError> {

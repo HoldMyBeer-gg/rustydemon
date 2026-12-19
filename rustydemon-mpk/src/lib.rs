@@ -23,6 +23,12 @@
 //! block, or the file's bytes as they are.  The meaning of the flag bit is
 //! not known yet; it is kept on [`MpkEntry::flag`].
 
+// Every number here comes from a file: no index or sum goes unchecked.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
@@ -75,13 +81,16 @@ const MAGIC_CCCC: &[u8; 4] = b"CCCC";
 
 /// Parse an `.mpkinfo` index, checking its trailing MD5.
 pub fn parse_index(data: &[u8]) -> Result<Vec<MpkEntry>, MpkError> {
-    if data.len() < 8 + 16 {
+    // An 8 byte header, then the entries, then a 16 byte checksum.
+    let Some((body, digest)) = data
+        .split_last_chunk::<16>()
+        .filter(|(body, _)| body.len() >= 8)
+    else {
         return Err(MpkError::Malformed(
             "shorter than header and checksum".into(),
         ));
-    }
-    let (body, digest) = data.split_at(data.len() - 16);
-    if Md5::digest(body).as_slice() != digest {
+    };
+    if Md5::digest(body).as_slice() != digest.as_slice() {
         return Err(MpkError::Checksum);
     }
 
@@ -119,19 +128,15 @@ pub fn decode_payload(stored: &[u8]) -> Result<Vec<u8>, MpkError> {
     // The resource registry wraps its ZZZ4 payload in a `CCCC` tag, and a
     // few stray bytes follow the last LZ4 sequence there, so decode it with
     // a reader that stops at the stated size.
-    if let Some(inner) = stored.strip_prefix(MAGIC_CCCC) {
-        if inner.len() >= 8 && inner.starts_with(MAGIC_ZZZ4) {
-            let size = u32::from_le_bytes(inner[4..8].try_into().expect("4 bytes")) as usize;
-            reachable(size, inner.len() - 8)?;
-            return lz4_block_until(&inner[8..], size);
-        }
+    if let Some((size, packed)) = stored.strip_prefix(MAGIC_CCCC).and_then(zzz4) {
+        reachable(size, packed.len())?;
+        return lz4_block_until(packed, size);
     }
-    if stored.len() < 8 || &stored[..4] != MAGIC_ZZZ4 {
+    let Some((size, packed)) = zzz4(stored) else {
         return Ok(stored.to_vec());
-    }
-    let size = u32::from_le_bytes(stored[4..8].try_into().expect("4 bytes")) as usize;
-    reachable(size, stored.len() - 8)?;
-    let out = lz4_flex::block::decompress(&stored[8..], size)
+    };
+    reachable(size, packed.len())?;
+    let out = lz4_flex::block::decompress(packed, size)
         .map_err(|e| MpkError::Decompress(e.to_string()))?;
     if out.len() != size {
         return Err(MpkError::Decompress(format!(
@@ -140,6 +145,13 @@ pub fn decode_payload(stored: &[u8]) -> Result<Vec<u8>, MpkError> {
         )));
     }
     Ok(out)
+}
+
+/// The stated size and the packed bytes of a `ZZZ4` payload, or `None` when
+/// `stored` is not one.
+fn zzz4(stored: &[u8]) -> Option<(usize, &[u8])> {
+    let (size, packed) = stored.strip_prefix(MAGIC_ZZZ4)?.split_first_chunk::<4>()?;
+    Some((u32::from_le_bytes(*size) as usize, packed))
 }
 
 /// LZ4 turns one byte into 255 at most.
@@ -160,47 +172,53 @@ fn reachable(size: usize, packed: usize) -> Result<(), MpkError> {
 fn lz4_block_until(src: &[u8], size: usize) -> Result<Vec<u8>, MpkError> {
     let short = || MpkError::Decompress("LZ4 block ends early".into());
     let mut out = Vec::with_capacity(size);
-    let mut i = 0;
-    let read_len = |i: &mut usize, mut n: usize| -> Result<usize, MpkError> {
+    // What is left to read: each step takes its bytes off the front.
+    let mut src = src;
+    let byte = |src: &mut &[u8]| -> Result<u8, MpkError> {
+        let (&b, rest) = src.split_first().ok_or_else(short)?;
+        *src = rest;
+        Ok(b)
+    };
+    let read_len = |src: &mut &[u8], mut n: usize| -> Result<usize, MpkError> {
         loop {
-            let b = *src.get(*i).ok_or_else(short)?;
-            *i += 1;
-            n += b as usize;
+            let b = byte(src)?;
+            n = n.saturating_add(b as usize);
             if b != 255 {
                 return Ok(n);
             }
         }
     };
     while out.len() < size {
-        let token = *src.get(i).ok_or_else(short)?;
-        i += 1;
+        let token = byte(&mut src)?;
         let mut lit = (token >> 4) as usize;
         if lit == 15 {
-            lit = read_len(&mut i, lit)?;
+            lit = read_len(&mut src, lit)?;
         }
-        let literals = src.get(i..i + lit).ok_or_else(short)?;
+        let (literals, rest) = src.split_at_checked(lit).ok_or_else(short)?;
         out.extend_from_slice(literals);
-        i += lit;
+        src = rest;
         if out.len() >= size {
             break;
         }
-        let lo = *src.get(i).ok_or_else(short)? as usize;
-        let hi = *src.get(i + 1).ok_or_else(short)? as usize;
-        i += 2;
-        let offset = lo | hi << 8;
+        let (&[lo, hi], rest) = src.split_first_chunk::<2>().ok_or_else(short)?;
+        src = rest;
+        let offset = usize::from(lo) | usize::from(hi) << 8;
         let mut len = (token & 15) as usize;
         if len == 15 {
-            len = read_len(&mut i, len)?;
+            len = read_len(&mut src, len)?;
         }
-        len += 4;
-        if offset == 0 || offset > out.len() {
-            return Err(MpkError::Decompress(format!("bad LZ4 offset {offset}")));
-        }
-        let start = out.len() - offset;
+        let len = len.saturating_add(4);
+        let start = out
+            .len()
+            .checked_sub(offset)
+            .filter(|_| offset != 0)
+            .ok_or_else(|| MpkError::Decompress(format!("bad LZ4 offset {offset}")))?;
         // No further than the stated size: the rest would be cut off.
-        let len = len.min(size - out.len());
-        for k in 0..len {
-            out.push(out[start + k]);
+        let len = len.min(size.saturating_sub(out.len()));
+        // A match may run into the bytes it is itself writing.
+        for at in start..start.saturating_add(len) {
+            let b = *out.get(at).ok_or_else(short)?;
+            out.push(b);
         }
     }
     out.truncate(size);
@@ -273,7 +291,7 @@ impl MpkArchive {
     /// Path of the data file holding entry `index`.
     pub fn data_file(&self, index: usize) -> Option<PathBuf> {
         let e = self.entries.get(index)?;
-        let stem = &self.stems[self.package_of[index] as usize];
+        let stem = self.stems.get(usize::from(*self.package_of.get(index)?))?;
         let name = if e.archive == 0 {
             format!("{stem}.mpk")
         } else {
@@ -293,7 +311,8 @@ impl MpkArchive {
             path: path.clone(),
             source,
         })?;
-        let end = u64::from(entry.offset) + u64::from(entry.size);
+        // Two 32 bit numbers: the sum fits in 64 bits.
+        let end = u64::from(entry.offset).saturating_add(u64::from(entry.size));
         if end > file.metadata()?.len() {
             return Err(MpkError::Malformed(format!(
                 "{} runs past the end of {}",
@@ -315,12 +334,11 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], MpkError> {
-        let end = self
+        let (end, s) = self
             .pos
             .checked_add(n)
-            .filter(|&e| e <= self.data.len())
+            .and_then(|end| Some((end, self.data.get(self.pos..end)?)))
             .ok_or_else(|| MpkError::Malformed(format!("truncated at byte {}", self.pos)))?;
-        let s = &self.data[self.pos..end];
         self.pos = end;
         Ok(s)
     }

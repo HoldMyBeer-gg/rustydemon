@@ -9,6 +9,9 @@
 //! This picks the undressed set: the body, the first hairstyle, and the
 //! first variant of every other group (the second for ears and face).
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// Texture type of the slot the game fills with the composited body skin.
 /// Only character models have one.
 const BODY_SKIN: u32 = 1;

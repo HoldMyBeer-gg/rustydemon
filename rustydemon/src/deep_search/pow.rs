@@ -16,6 +16,9 @@
 //! The searcher extracts SF definition names and formula strings, then
 //! filters them by the query substring.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use super::{ContentMatch, ContentSearcher};
 
 const POW_MAGIC: u32 = 0xDEAD_BEEF;

@@ -8,6 +8,9 @@
 //! `MCNK`'s position and its `MCVT` heights, so this reads those and
 //! nothing else.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// Heights per `MCNK`: 9 rows of 9 outer vertices interleaved with 8 rows
 /// of 8 inner ones.
 pub const HEIGHTS: usize = 9 * 9 + 8 * 8;

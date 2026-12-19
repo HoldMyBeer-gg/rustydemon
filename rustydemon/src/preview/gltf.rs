@@ -10,6 +10,9 @@
 //! side by side (a body with and without a backpack) can be shown or hidden
 //! after import. Bones without a name are labelled `bone_NNN` by index.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bone {
     pub name: String,

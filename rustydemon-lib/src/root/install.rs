@@ -9,6 +9,9 @@
 //! - Tags: for each tag: name (C-string), type (u16 BE), bitmask bytes
 //! - Entries: for each entry: name (C-string), ckey (hash_size B), size (u32 BE)
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 

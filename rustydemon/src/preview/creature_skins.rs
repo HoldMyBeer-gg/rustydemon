@@ -10,6 +10,9 @@
 //!
 //! The preview shows the skin of the model's lowest-numbered display.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 
 use super::db2::Table;

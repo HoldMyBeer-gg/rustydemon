@@ -5,6 +5,9 @@
 //! painted with its sub-material's base texture. Textures (`.6` files)
 //! preview on their own as well.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use rustydemon_messiah::{

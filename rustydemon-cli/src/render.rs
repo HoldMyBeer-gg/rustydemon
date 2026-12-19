@@ -2,6 +2,9 @@
 //! opening a window.  Used by `inspect --png` to produce a visual
 //! preview from the CLI so automated agents can verify 3D output.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::path::Path;
 
 use anyhow::{Context, Result};

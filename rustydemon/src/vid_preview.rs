@@ -13,6 +13,9 @@
 //! Reference: `OWLib/DataTool/ToolLogic/Extract/ExtractMovies.cs` in the
 //! vendored TACTLib copy.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// Magic: `'MOVI'` as a little-endian `u32`.
 pub const MOVI_MAGIC: u32 = 0x4956_4F4D;
 /// Size of the fixed header preceding the BK2 payload.

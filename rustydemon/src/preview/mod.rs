@@ -427,7 +427,7 @@ pub fn encode_obj(mesh: &Mesh3dCpu) -> Vec<u8> {
     }
     let has_uvs = !mesh.uvs.is_empty();
     for tri in mesh.indices.as_chunks::<3>().0 {
-        let (a, b, c) = (tri[0] + 1, tri[1] + 1, tri[2] + 1);
+        let [a, b, c] = obj_corners(tri);
         if has_uvs {
             let _ = writeln!(s, "f {a}/{a} {b}/{b} {c}/{c}");
         } else {
@@ -435,6 +435,12 @@ pub fn encode_obj(mesh: &Mesh3dCpu) -> Vec<u8> {
         }
     }
     s.into_bytes()
+}
+
+/// A triangle's corners as OBJ names them: vertices are counted from 1.
+fn obj_corners(tri: &[u32; 3]) -> [u64; 3] {
+    // Widened first, so the last 32 bit index still has a next number.
+    tri.map(|i| u64::from(i).saturating_add(1))
 }
 
 /// Encode a `Mesh3dCpu` as OBJ + MTL + texture PNGs.
@@ -498,10 +504,12 @@ pub fn encode_obj_with_materials(
         let Some(range) = batch.range_in(mesh.indices.len()) else {
             continue;
         };
+        let Some(tri_indices) = mesh.indices.get(range) else {
+            continue;
+        };
         let _ = writeln!(s, "usemtl {mat_name}");
-        let tri_indices = &mesh.indices[range];
         for tri in tri_indices.as_chunks::<3>().0 {
-            let (a, b, c) = (tri[0] + 1, tri[1] + 1, tri[2] + 1);
+            let [a, b, c] = obj_corners(tri);
             if has_uvs {
                 let _ = writeln!(s, "f {a}/{a} {b}/{b} {c}/{c}");
             } else {

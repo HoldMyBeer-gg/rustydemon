@@ -25,6 +25,9 @@
 //! This works out the painted textures, the parts, and which model hangs
 //! on which attachment point of the body.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::{HashMap, HashSet};
 
 use super::character::{Source, TEXTURE_FILE};

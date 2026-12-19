@@ -5,6 +5,9 @@
 //! SC1 case) with either a trailing 256-color palette or a header EGA
 //! palette fallback.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{ExportAction, PreviewOutput, PreviewPlugin};

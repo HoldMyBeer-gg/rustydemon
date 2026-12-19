@@ -17,6 +17,9 @@
 //! and cropped here.  Plain pixels are 24 or 32 bits and their channels
 //! are found through the masks.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{ExportAction, PreviewOutput, PreviewPlugin, SiblingFetcher};

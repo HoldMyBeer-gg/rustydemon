@@ -23,6 +23,12 @@
 //! Fabian Giesen in [powzix/ooz](https://github.com/powzix/ooz).  This
 //! crate is a clean-room port written against those reference sources.
 
+// Every number here comes from a file: no index or sum goes unchecked.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
 pub mod bitknit;
 pub mod element;
 pub mod error;

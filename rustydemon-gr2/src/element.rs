@@ -21,7 +21,7 @@
 //! floats/ints. We keep the walker minimal but faithful.
 
 use crate::error::{GrannyError, Result};
-use crate::header::{read_f32, read_i32, read_u32, read_usize, Endian};
+use crate::header::{read_usize, span, u32_at, Endian};
 use crate::reference::Reference;
 use crate::section::{PointerFixup, Section};
 use std::collections::HashMap;
@@ -114,23 +114,17 @@ fn parse_type_info(
     bits_64: bool,
 ) -> Result<TypeInfo> {
     let stride = type_info_stride(bits_64);
-    let data = &type_section.data;
-    if type_offset + stride > data.len() {
-        return Err(GrannyError::OutOfRange {
-            start: type_offset,
-            end: type_offset + stride,
-            have: data.len(),
-        });
-    }
-    let base = type_offset;
-    let ptr_size = if bits_64 { 8 } else { 4 };
+    let record = span(&type_section.data, type_offset, stride)?;
+    // Where the children pointer and the array size sit in the record:
+    // after the type id and one pointer, and after a second pointer.
+    let (children_at, array_size_at) = if bits_64 { (12, 20) } else { (8, 12) };
 
-    let type_id = read_u32(&data[base..base + 4], endian);
-    let name_off = base + 4;
-    let children_off = name_off + ptr_size;
-    let array_size_off = children_off + ptr_size;
+    let type_id = u32_at(record, 0, endian)?;
+    // The record is in range, so offsets inside it cannot overflow.
+    let name_off = type_offset.saturating_add(4);
+    let children_off = type_offset.saturating_add(children_at);
 
-    let array_size = read_i32(&data[array_size_off..array_size_off + 4], endian);
+    let array_size = u32_at(record, array_size_at, endian)? as i32;
 
     // Pointers are resolved via the *type sector's* fixup table: the
     // entries we want have src_offset equal to the byte positions of
@@ -154,18 +148,19 @@ fn read_string_at(sections: &[Section], sector: u32, offset: u32) -> Result<Stri
             count: sections.len(),
         })?;
     let start = offset as usize;
-    if start >= sec.data.len() {
-        return Err(GrannyError::OutOfRange {
+    let rest = sec
+        .data
+        .get(start..)
+        .filter(|rest| !rest.is_empty())
+        .ok_or(GrannyError::OutOfRange {
             start,
             end: start,
             have: sec.data.len(),
-        });
-    }
+        })?;
     // NUL-terminated.  Tolerate files where the string runs to end
     // of sector without a terminator.
-    let rest = &sec.data[start..];
-    let len = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-    std::str::from_utf8(&rest[..len])
+    let text = rest.split(|&b| b == 0).next().unwrap_or(rest);
+    std::str::from_utf8(text)
         .map(|s| s.to_owned())
         .map_err(|_| GrannyError::BadUtf8)
 }
@@ -273,7 +268,8 @@ impl<'a> Ctx<'a> {
                 None => String::new(),
             };
             fields.push(Field { name, info });
-            type_cursor += type_info_stride(self.bits_64);
+            // The descriptor just read was in range, so its end is too.
+            type_cursor = type_cursor.saturating_add(type_info_stride(self.bits_64));
         }
         let fields: Rc<[Field]> = fields.into();
         self.layouts
@@ -295,7 +291,8 @@ impl<'a> Ctx<'a> {
         if self.depth > 64 {
             return Err(GrannyError::BitknitDecode("element tree too deep"));
         }
-        self.depth += 1;
+        // At most 65 here, and back down by one on the way out.
+        self.depth = self.depth.saturating_add(1);
         self.spend()?;
 
         let fields = self.layout(type_sector_id, type_offset)?;
@@ -323,7 +320,7 @@ impl<'a> Ctx<'a> {
             });
         }
 
-        self.depth -= 1;
+        self.depth = self.depth.saturating_sub(1);
         Ok(())
     }
 
@@ -343,17 +340,21 @@ impl<'a> Ctx<'a> {
         let endian = self.endian;
         let bits_64 = self.bits_64;
         let ptr_size = if bits_64 { 8usize } else { 4 };
+        let two_ptrs = if bits_64 { 16usize } else { 8 };
+        // A u32 count beside one pointer, and between two.
+        let count_ptr = if bits_64 { 12usize } else { 8 };
+        let ptr_count_ptr = if bits_64 { 20usize } else { 12 };
 
         let v = match info.type_id {
             1 => {
                 // VariantReference: skip pointer-sized field.
-                advance_data(data_cursor, ptr_size, data_sec)?;
+                take(data_cursor, ptr_size, data_sec)?;
                 ElementValue::Opaque(1)
             }
             2 => {
                 // Reference: pointer → sub-tree in data sector.
                 let pos = *data_cursor;
-                advance_data(data_cursor, ptr_size, data_sec)?;
+                take(data_cursor, ptr_size, data_sec)?;
                 let ptr = data_sec.resolve_pointer(pos);
                 let children = if let (Some(ptr), Some(child_type)) = (ptr, info.children_ptr) {
                     let mut cursor = ptr.dst_offset as usize;
@@ -374,19 +375,13 @@ impl<'a> Ctx<'a> {
             3 => {
                 // ArrayOfReference: u32 size + pointer to contiguous struct array.
                 let size_pos = *data_cursor;
-                if size_pos + 4 + ptr_size > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: size_pos,
-                        end: size_pos + 4 + ptr_size,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let size = read_u32(&data_sec.data[size_pos..size_pos + 4], endian);
-                *data_cursor += 4 + ptr_size;
+                let size = u32_at(take(data_cursor, count_ptr, data_sec)?, 0, endian)?;
+                // In range with the count, so the sum cannot overflow.
+                let ptr_pos = size_pos.saturating_add(4);
 
                 let mut entries = Vec::new();
                 if size > 0 {
-                    let data_ptr = data_sec.resolve_pointer(size_pos + 4);
+                    let data_ptr = data_sec.resolve_pointer(ptr_pos);
                     if let (Some(data_ptr), Some(child_type)) = (data_ptr, info.children_ptr) {
                         let mut cursor = data_ptr.dst_offset as usize;
                         for _ in 0..size {
@@ -408,18 +403,12 @@ impl<'a> Ctx<'a> {
             4 => {
                 // ArrayOfPointers: u32 size + pointer to array of pointers.
                 let size_pos = *data_cursor;
-                if size_pos + 4 + ptr_size > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: size_pos,
-                        end: size_pos + 4 + ptr_size,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let size = read_u32(&data_sec.data[size_pos..size_pos + 4], endian);
-                *data_cursor += 4 + ptr_size;
+                let size = u32_at(take(data_cursor, count_ptr, data_sec)?, 0, endian)?;
+                // In range with the count, so the sum cannot overflow.
+                let ptr_pos = size_pos.saturating_add(4);
 
                 let mut entries = Vec::new();
-                let ptr = data_sec.resolve_pointer(size_pos + 4);
+                let ptr = data_sec.resolve_pointer(ptr_pos);
                 if let (Some(ptr), Some(child_type)) = (ptr, info.children_ptr) {
                     let target_sec = self.sections.get(ptr.dst_sector as usize).ok_or(
                         GrannyError::BadSectorRef {
@@ -429,8 +418,12 @@ impl<'a> Ctx<'a> {
                     )?;
                     for i in 0..size {
                         self.spend()?;
-                        let src_off = ptr.dst_offset as usize + i as usize * ptr_size;
-                        if let Some(elem_ptr) = target_sec.resolve_pointer(src_off) {
+                        // A slot past what `usize` can count holds no pointer.
+                        let src_off = (i as usize)
+                            .checked_mul(ptr_size)
+                            .and_then(|n| n.checked_add(ptr.dst_offset as usize));
+                        if let Some(elem_ptr) = src_off.and_then(|o| target_sec.resolve_pointer(o))
+                        {
                             let mut cursor = elem_ptr.dst_offset as usize;
                             let mut child = Vec::new();
                             self.walk_tree(
@@ -448,30 +441,24 @@ impl<'a> Ctx<'a> {
             }
             5 => {
                 // VariantPointer: 2 × ptr_size.
-                advance_data(data_cursor, 2 * ptr_size, data_sec)?;
+                take(data_cursor, two_ptrs, data_sec)?;
                 ElementValue::Opaque(5)
             }
             6 => {
                 // Unknown leaf; skip pointer-sized.
-                advance_data(data_cursor, ptr_size, data_sec)?;
+                take(data_cursor, ptr_size, data_sec)?;
                 ElementValue::Opaque(6)
             }
             7 => {
                 // Inline struct-of-struct: type_ptr + u32 size + data_ptr.
                 let pos = *data_cursor;
-                if pos + ptr_size + 4 + ptr_size > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: pos,
-                        end: pos + 2 * ptr_size + 4,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let size = read_u32(&data_sec.data[pos + ptr_size..pos + ptr_size + 4], endian);
-                *data_cursor += 2 * ptr_size + 4;
+                let record = take(data_cursor, ptr_count_ptr, data_sec)?;
+                let size = u32_at(record, ptr_size, endian)?;
 
                 let mut entries = Vec::new();
                 let type_ptr = data_sec.resolve_pointer(pos);
-                let data_ptr = data_sec.resolve_pointer(pos + ptr_size + 4);
+                // In range with the record, so the sum cannot overflow.
+                let data_ptr = data_sec.resolve_pointer(pos.saturating_add(count_ptr));
                 if let (Some(type_ptr), Some(data_ptr)) = (type_ptr, data_ptr) {
                     let mut cursor = data_ptr.dst_offset as usize;
                     for _ in 0..size {
@@ -492,7 +479,7 @@ impl<'a> Ctx<'a> {
             8 => {
                 // String: pointer to NUL-terminated UTF-8.
                 let pos = *data_cursor;
-                advance_data(data_cursor, ptr_size, data_sec)?;
+                take(data_cursor, ptr_size, data_sec)?;
                 let s = if let Some(ptr) = data_sec.resolve_pointer(pos) {
                     read_string_at(self.sections, ptr.dst_sector, ptr.dst_offset)?
                 } else {
@@ -502,54 +489,26 @@ impl<'a> Ctx<'a> {
             }
             9 => {
                 // Transform: flags u32 + 3 floats + 4 floats + 9 floats = 68 bytes.
-                let pos = *data_cursor;
-                if pos + 68 > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: pos,
-                        end: pos + 68,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let flags = read_u32(&data_sec.data[pos..pos + 4], endian);
-                let f = |off: usize| read_f32(&data_sec.data[pos + off..pos + off + 4], endian);
-                let t = [f(4), f(8), f(12)];
-                let r = [f(16), f(20), f(24), f(28)];
-                let ss_raw = [
-                    f(32),
-                    f(36),
-                    f(40),
-                    f(44),
-                    f(48),
-                    f(52),
-                    f(56),
-                    f(60),
-                    f(64),
-                ];
-                *data_cursor += 68;
+                let record = take(data_cursor, 68, data_sec)?;
+                let flags = u32_at(record, 0, endian)?;
+                let f = |off: usize| u32_at(record, off, endian).map(f32::from_bits);
+                let t = [f(4)?, f(8)?, f(12)?];
+                let r = [f(16)?, f(20)?, f(24)?, f(28)?];
                 ElementValue::Transform(Transform {
                     flags,
                     translation: t,
                     rotation: r,
                     scale_shear: [
-                        [ss_raw[0], ss_raw[1], ss_raw[2]],
-                        [ss_raw[3], ss_raw[4], ss_raw[5]],
-                        [ss_raw[6], ss_raw[7], ss_raw[8]],
+                        [f(32)?, f(36)?, f(40)?],
+                        [f(44)?, f(48)?, f(52)?],
+                        [f(56)?, f(60)?, f(64)?],
                     ],
                 })
             }
             10 => {
                 // Real f32.
-                let pos = *data_cursor;
-                if pos + 4 > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: pos,
-                        end: pos + 4,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let v = read_f32(&data_sec.data[pos..pos + 4], endian);
-                *data_cursor += 4;
-                ElementValue::F32(v)
+                let v = take_u32(data_cursor, data_sec, endian)?;
+                ElementValue::F32(f32::from_bits(v))
             }
             // Small int types.  All of these live inside vertex
             // structs for D2R and we need the numeric values, so they
@@ -560,24 +519,20 @@ impl<'a> Ctx<'a> {
             //   13 BinormalInt8  → F32 (signed byte / 127.0, [-1, 1])
             //   14 NormalUInt8   → F32 (unsigned byte / 255.0, [0, 1])
             11 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 1, data_sec)?;
-                ElementValue::I32(data_sec.data[pos] as i8 as i32)
+                let [b] = take_n(data_cursor, data_sec)?;
+                ElementValue::I32(b as i8 as i32)
             }
             12 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 1, data_sec)?;
-                ElementValue::I32(data_sec.data[pos] as i32)
+                let [b] = take_n(data_cursor, data_sec)?;
+                ElementValue::I32(b as i32)
             }
             13 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 1, data_sec)?;
-                ElementValue::F32((data_sec.data[pos] as i8 as f32) / 127.0)
+                let [b] = take_n(data_cursor, data_sec)?;
+                ElementValue::F32((b as i8 as f32) / 127.0)
             }
             14 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 1, data_sec)?;
-                ElementValue::F32((data_sec.data[pos] as f32) / 255.0)
+                let [b] = take_n(data_cursor, data_sec)?;
+                ElementValue::F32((b as f32) / 255.0)
             }
             // 16-bit variants:
             //   15 Int16         → I32 (signed short, raw)
@@ -585,69 +540,41 @@ impl<'a> Ctx<'a> {
             //   17 BinormalInt16 → F32 (signed short / 32767.0, [-1, 1])
             //   18 NormalUInt16  → F32 (unsigned short / 65535.0, [0, 1])
             15 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 2, data_sec)?;
-                let v = i16::from_le_bytes([data_sec.data[pos], data_sec.data[pos + 1]]);
+                let v = i16::from_le_bytes(take_n(data_cursor, data_sec)?);
                 ElementValue::I32(v as i32)
             }
             16 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 2, data_sec)?;
-                let v = u16::from_le_bytes([data_sec.data[pos], data_sec.data[pos + 1]]);
+                let v = u16::from_le_bytes(take_n(data_cursor, data_sec)?);
                 ElementValue::I32(v as i32)
             }
             17 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 2, data_sec)?;
-                let v = i16::from_le_bytes([data_sec.data[pos], data_sec.data[pos + 1]]);
+                let v = i16::from_le_bytes(take_n(data_cursor, data_sec)?);
                 ElementValue::F32((v as f32) / 32767.0)
             }
             18 => {
-                let pos = *data_cursor;
-                advance_data(data_cursor, 2, data_sec)?;
-                let v = u16::from_le_bytes([data_sec.data[pos], data_sec.data[pos + 1]]);
+                let v = u16::from_le_bytes(take_n(data_cursor, data_sec)?);
                 ElementValue::F32((v as f32) / 65535.0)
             }
             19 => {
                 // Int32.
-                let pos = *data_cursor;
-                if pos + 4 > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: pos,
-                        end: pos + 4,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let v = read_i32(&data_sec.data[pos..pos + 4], endian);
-                *data_cursor += 4;
-                ElementValue::I32(v)
+                let v = take_u32(data_cursor, data_sec, endian)?;
+                ElementValue::I32(v as i32)
             }
             20 => {
                 // UInt32: store as I32 so callers have one numeric leaf type.
-                let pos = *data_cursor;
-                if pos + 4 > data_sec.data.len() {
-                    return Err(GrannyError::OutOfRange {
-                        start: pos,
-                        end: pos + 4,
-                        have: data_sec.data.len(),
-                    });
-                }
-                let v = read_u32(&data_sec.data[pos..pos + 4], endian);
-                *data_cursor += 4;
+                let v = take_u32(data_cursor, data_sec, endian)?;
                 ElementValue::I32(v as i32)
             }
             21 => {
                 // HalfFloat: IEEE 754 half precision.  D2R stores
                 // vertex positions as HalfFloat[4] so we actually need
                 // to decode these rather than skip the bytes.
-                let pos = *data_cursor;
-                advance_data(data_cursor, 2, data_sec)?;
-                let h = u16::from_le_bytes([data_sec.data[pos], data_sec.data[pos + 1]]);
+                let h = u16::from_le_bytes(take_n(data_cursor, data_sec)?);
                 ElementValue::F32(f16_to_f32(h))
             }
             22 => {
                 // EmptyReference: pointer-sized.
-                advance_data(data_cursor, ptr_size, data_sec)?;
+                take(data_cursor, ptr_size, data_sec)?;
                 ElementValue::Opaque(22)
             }
             other => return Err(GrannyError::UnknownElementType(other)),
@@ -676,36 +603,54 @@ fn f16_to_f32(bits: u16) -> f32 {
             (sign as u32) << 31
         } else {
             // Denormal: normalise into the f32 range.
+            // The f32 exponent starts at -14 + 127 and drops by one for
+            // each of the at most ten shifts.
             let mut m = mant as u32;
-            let mut e: i32 = -14;
+            let mut e: u32 = 113;
             while (m & 0x400) == 0 {
                 m <<= 1;
-                e -= 1;
+                e = e.saturating_sub(1);
             }
             m &= 0x3FF;
-            ((sign as u32) << 31) | (((e + 127) as u32) << 23) | (m << 13)
+            ((sign as u32) << 31) | (e << 23) | (m << 13)
         }
     } else if exp == 0x1F {
         // Inf / NaN.
         ((sign as u32) << 31) | (0xFF << 23) | ((mant as u32) << 13)
     } else {
         // Normal number.
-        let e = (exp as i32) - 15 + 127;
-        ((sign as u32) << 31) | ((e as u32) << 23) | ((mant as u32) << 13)
+        // Rebias from 15 to 127: `exp` is five bits, so this fits.
+        let e = (exp as u32).saturating_add(127 - 15);
+        ((sign as u32) << 31) | (e << 23) | ((mant as u32) << 13)
     };
     f32::from_bits(f32_bits)
 }
 
-fn advance_data(cursor: &mut usize, n: usize, sec: &Section) -> Result<()> {
-    if *cursor + n > sec.data.len() {
-        return Err(GrannyError::OutOfRange {
-            start: *cursor,
-            end: *cursor + n,
+/// The next `n` bytes of `sec` at `cursor`, which moves past them.
+fn take<'s>(cursor: &mut usize, n: usize, sec: &'s Section) -> Result<&'s [u8]> {
+    let bytes = span(&sec.data, *cursor, n)?;
+    // The bytes were in range, so their end is too.
+    *cursor = cursor.saturating_add(n);
+    Ok(bytes)
+}
+
+/// The next `N` bytes of `sec` at `cursor`, as an array.
+fn take_n<const N: usize>(cursor: &mut usize, sec: &Section) -> Result<[u8; N]> {
+    let start = *cursor;
+    let bytes = take(cursor, N, sec)?;
+    bytes
+        .first_chunk::<N>()
+        .copied()
+        .ok_or(GrannyError::OutOfRange {
+            start,
+            end: *cursor,
             have: sec.data.len(),
-        });
-    }
-    *cursor += n;
-    Ok(())
+        })
+}
+
+/// The next u32 of `sec` at `cursor`.
+fn take_u32(cursor: &mut usize, sec: &Section, endian: Endian) -> Result<u32> {
+    u32_at(take(cursor, 4, sec)?, 0, endian)
 }
 
 /// How many array entries to keep room for: the stated count, or the bytes

@@ -29,6 +29,9 @@
 //! Layout 1 (offsetBits = 0) describes a whole loose file: child content
 //! stored as `{chunk}/{archive}-child.dat` or `-payload.dat`.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::{
     fs,
     io::{BufReader, Read, Seek, SeekFrom},

@@ -1,3 +1,6 @@
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::io::Read;
 
 use flate2::read::ZlibDecoder;

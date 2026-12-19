@@ -28,6 +28,9 @@
 //!
 //! 64 quads × 4 triangles = 256 triangles per MCNK, 65,536 per ADT tile.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{Mesh3dCpu, MeshBatch, PreviewOutput, PreviewPlugin};

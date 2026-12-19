@@ -28,6 +28,9 @@
 //! publish; they were checked here against models from a live install.
 //! Every offset and count is checked against the file before use.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 

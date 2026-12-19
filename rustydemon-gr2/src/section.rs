@@ -14,7 +14,7 @@
 //! the element parser port is mechanical.
 
 use crate::error::{GrannyError, Result};
-use crate::header::{read_u32, Endian};
+use crate::header::{span, u32_at, Endian};
 
 /// Compression type enum values used in the on-disk sector header.
 pub mod compression {
@@ -54,29 +54,23 @@ pub const SECTION_INFO_SIZE: usize = 44;
 /// Parse a single SectionInfo out of `data[off..off+44]`.  Returns the
 /// parsed struct and the offset of the next sector header.
 pub fn parse_section_info(data: &[u8], off: usize, endian: Endian) -> Result<(SectionInfo, usize)> {
-    if off + SECTION_INFO_SIZE > data.len() {
-        return Err(GrannyError::OutOfRange {
-            start: off,
-            end: off + SECTION_INFO_SIZE,
-            have: data.len(),
-        });
-    }
-    let s = &data[off..off + SECTION_INFO_SIZE];
-    let u = |i: usize| read_u32(&s[i..i + 4], endian);
+    let s = span(data, off, SECTION_INFO_SIZE)?;
+    let u = |i: usize| u32_at(s, i, endian);
     let info = SectionInfo {
-        compression_type: u(0),
-        data_offset: u(4),
-        compressed_length: u(8),
-        decompressed_length: u(12),
-        alignment: u(16),
-        oodle_stop_0: u(20),
-        oodle_stop_1: u(24),
-        fixup_offset: u(28),
-        fixup_size: u(32),
-        marshall_offset: u(36),
-        marshall_size: u(40),
+        compression_type: u(0)?,
+        data_offset: u(4)?,
+        compressed_length: u(8)?,
+        decompressed_length: u(12)?,
+        alignment: u(16)?,
+        oodle_stop_0: u(20)?,
+        oodle_stop_1: u(24)?,
+        fixup_offset: u(28)?,
+        fixup_size: u(32)?,
+        marshall_offset: u(36)?,
+        marshall_size: u(40)?,
     };
-    Ok((info, off + SECTION_INFO_SIZE))
+    // The header was in range, so its end is too.
+    Ok((info, off.saturating_add(SECTION_INFO_SIZE)))
 }
 
 /// One fully loaded sector: decompressed payload plus its relocated
@@ -146,15 +140,11 @@ pub fn stated_total_fits(infos: &[SectionInfo]) -> Result<()> {
 /// table.  The file bytes are borrowed for decompression but the
 /// decompressed output is owned by the returned [`Section`].
 pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Section> {
-    let data_end = (info.data_offset as u64 + info.compressed_length as u64) as usize;
-    if data_end > file.len() {
-        return Err(GrannyError::OutOfRange {
-            start: info.data_offset as usize,
-            end: data_end,
-            have: file.len(),
-        });
-    }
-    let compressed = &file[info.data_offset as usize..data_end];
+    let compressed = span(
+        file,
+        info.data_offset as usize,
+        info.compressed_length as usize,
+    )?;
 
     // Empty sectors (compressed_length == 0) are legitimate. Granny
     // reserves sector slots for asset classes it didn't use (animations,
@@ -189,40 +179,19 @@ pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Se
     } else if info.compression_type == compression::BITKNIT2 {
         let fixup_bytes = decoded_len(
             "fixup table",
-            u64::from(info.fixup_size) * POINTER_FIXUP_SIZE as u64,
+            u64::from(info.fixup_size).saturating_mul(POINTER_FIXUP_SIZE as u64),
         )?;
         let header_start = info.fixup_offset as usize;
-        if header_start + 4 > file.len() {
-            return Err(GrannyError::OutOfRange {
-                start: header_start,
-                end: header_start + 4,
-                have: file.len(),
-            });
-        }
-        let compressed_size = read_u32(&file[header_start..header_start + 4], endian) as usize;
-        let comp_start = header_start + 4;
-        let comp_end = comp_start + compressed_size;
-        if comp_end > file.len() {
-            return Err(GrannyError::OutOfRange {
-                start: comp_start,
-                end: comp_end,
-                have: file.len(),
-            });
-        }
-        let decoded = crate::bitknit::decode_sector(&file[comp_start..comp_end], fixup_bytes)?;
+        let compressed_size = u32_at(file, header_start, endian)? as usize;
+        // The size was read from these four bytes, so they are in range.
+        let comp_start = header_start.saturating_add(4);
+        let compressed_fixups = span(file, comp_start, compressed_size)?;
+        let decoded = crate::bitknit::decode_sector(compressed_fixups, fixup_bytes)?;
         parse_fixup_blob(&decoded, info.fixup_size as usize, endian)?
     } else {
-        let fixup_bytes = info.fixup_size as usize * POINTER_FIXUP_SIZE;
-        let start = info.fixup_offset as usize;
-        let end = start + fixup_bytes;
-        if end > file.len() {
-            return Err(GrannyError::OutOfRange {
-                start,
-                end,
-                have: file.len(),
-            });
-        }
-        parse_fixup_blob(&file[start..end], info.fixup_size as usize, endian)?
+        let fixup_bytes = fixup_table_bytes(info.fixup_size as usize);
+        let table = span(file, info.fixup_offset as usize, fixup_bytes)?;
+        parse_fixup_blob(table, info.fixup_size as usize, endian)?
     };
 
     // In order of where each pointer lives, for `resolve_pointer`. The sort
@@ -239,24 +208,23 @@ pub fn load_section(file: &[u8], info: SectionInfo, endian: Endian) -> Result<Se
 /// Parse an already-decompressed (or uncompressed-in-place) fixup
 /// blob into a vector of [`PointerFixup`] entries.
 fn parse_fixup_blob(blob: &[u8], count: usize, endian: Endian) -> Result<Vec<PointerFixup>> {
-    if blob.len() < count * POINTER_FIXUP_SIZE {
-        return Err(GrannyError::OutOfRange {
-            start: 0,
-            end: count * POINTER_FIXUP_SIZE,
-            have: blob.len(),
-        });
-    }
+    let table = span(blob, 0, fixup_table_bytes(count))?;
     let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let base = i * POINTER_FIXUP_SIZE;
-        let u = |j: usize| read_u32(&blob[base + j..base + j + 4], endian);
+    for entry in table.as_chunks::<POINTER_FIXUP_SIZE>().0 {
+        let u = |j: usize| u32_at(entry, j, endian);
         out.push(PointerFixup {
-            src_offset: u(0),
-            dst_sector: u(4),
-            dst_offset: u(8),
+            src_offset: u(0)?,
+            dst_sector: u(4)?,
+            dst_offset: u(8)?,
         });
     }
     Ok(out)
+}
+
+/// Bytes a table of `count` fixups takes.  A count too large to multiply
+/// gives a length no file has, which the range check then refuses.
+fn fixup_table_bytes(count: usize) -> usize {
+    count.saturating_mul(POINTER_FIXUP_SIZE)
 }
 
 impl Section {
