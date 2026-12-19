@@ -16,17 +16,10 @@ impl Material {
     pub fn parse(data: &[u8]) -> Self {
         let mut m = Material::default();
         let text_byte = |b: u8| b == b'\n' || (0x20..0x7f).contains(&b);
-        let mut i = 0;
-        while i < data.len() {
-            if !text_byte(data[i]) {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            while i < data.len() && text_byte(data[i]) {
-                i += 1;
-            }
-            let run = String::from_utf8_lossy(&data[start..i]);
+        // Each unbroken run of text bytes, longest possible.
+        let runs = data.split(|&b| !text_byte(b)).filter(|r| !r.is_empty());
+        for run in runs {
+            let run = String::from_utf8_lossy(run);
             if run.contains('=') && run.contains('\n') {
                 let base = run
                     .lines()
