@@ -38,6 +38,15 @@ pub struct LocalIndexHandler {
 }
 
 impl LocalIndexHandler {
+    /// A handler over one storage directory with nothing read yet.
+    pub(crate) fn empty(dir: &Path) -> Self {
+        LocalIndexHandler {
+            storages: vec![dir.to_path_buf()],
+            index: HashMap::new(),
+            archive_hashes: Vec::new(),
+        }
+    }
+
     /// Load a single storage directory.
     ///
     /// Convenience wrapper around [`load_multi`] for games that only have
@@ -253,8 +262,15 @@ impl LocalIndexHandler {
 
     fn parse_index(&mut self, path: &Path, storage_id: u8) -> Result<(), CascError> {
         let file = fs::File::open(path)?;
-        let mut r = BufReader::new(file);
+        self.parse_index_from(BufReader::new(file), storage_id)
+    }
 
+    /// Read one `.idx` file's entries from `r`.
+    pub(crate) fn parse_index_from<R: Read>(
+        &mut self,
+        mut r: R,
+        storage_id: u8,
+    ) -> Result<(), CascError> {
         // ── Header ────────────────────────────────────────────────────────
         let header_hash_size = read_u32_le(&mut r)? as usize;
         let _header_hash = read_u32_le(&mut r)?;
@@ -404,11 +420,7 @@ mod tests {
     }
 
     fn empty_handler(dir: &Path) -> LocalIndexHandler {
-        LocalIndexHandler {
-            storages: vec![dir.to_path_buf()],
-            index: HashMap::new(),
-            archive_hashes: Vec::new(),
-        }
+        LocalIndexHandler::empty(dir)
     }
 
     fn scratch_dir(name: &str) -> PathBuf {

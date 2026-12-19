@@ -225,7 +225,7 @@ fn anim_files_to_fetch(
 
 /// Read a skin file, once every list its header names is known to fit in
 /// it: the reader makes room for each list by the count alone.
-fn read_skin(bytes: &[u8]) -> Result<Skin, String> {
+pub(crate) fn read_skin(bytes: &[u8]) -> Result<Skin, String> {
     rustydemon_lib::bounds::skin_lists_fit(bytes)?;
     Skin::wow_read(&mut Cursor::new(bytes), SkinVersion::V3).map_err(|e| e.to_string())
 }
