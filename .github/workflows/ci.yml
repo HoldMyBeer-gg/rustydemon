@@ -176,6 +176,26 @@ jobs:
       - uses: actions/checkout@v4
       - run: scripts/macos-bundle.test.sh
 
+  # ── Fuzz targets ────────────────────────────────────────────────────────────
+  # Every file reader has a fuzz target in fuzz/. This builds them all, so a
+  # reader cannot change shape and leave its target behind, and runs each for
+  # a few seconds, which is enough to catch a reader that falls over on the
+  # first odd input. Longer runs are for a developer's machine.
+  fuzz:
+    name: Fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - run: scripts/fuzz-all.sh 10
+
   # ── Security audit ──────────────────────────────────────────────────────────
   audit:
     name: Security audit
