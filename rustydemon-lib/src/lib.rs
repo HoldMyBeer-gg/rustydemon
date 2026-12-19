@@ -78,6 +78,8 @@ pub mod encoding;
 pub mod entry;
 pub mod error;
 pub mod export_path;
+#[doc(hidden)]
+pub mod fuzz;
 pub mod game;
 pub mod handler;
 pub mod jenkins96;

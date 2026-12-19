@@ -165,9 +165,12 @@ pub(crate) fn decode_pcx_indices(data: &[u8]) -> Result<(Vec<u8>, u32, u32, u32)
         return Err("unsupported PCX plane count (expected 1)");
     }
 
-    let width = xmax.wrapping_sub(xmin) + 1;
-    let height = ymax.wrapping_sub(ymin) + 1;
-    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+    // Both edges are counted in, so a far edge before the near one is no size.
+    let span = |near: u32, far: u32| far.checked_sub(near)?.checked_add(1);
+    let (Some(width), Some(height)) = (span(xmin, xmax), span(ymin, ymax)) else {
+        return Err("invalid PCX dimensions");
+    };
+    if width > 8192 || height > 8192 {
         return Err("invalid PCX dimensions");
     }
     if bytes_per_line < width {
@@ -300,6 +303,25 @@ mod hostile_tests {
         data.extend([0xC4, 7]); // four pixels of colour 7
         let (rgba, w, h) = decode_pcx(&data).unwrap();
         assert_eq!((rgba.len(), w, h), (16, 2, 2));
+    }
+
+    /// Found by the `pcx` fuzz target. The size is the far edge less the
+    /// near one, plus one, and an edge one before the near one made that
+    /// sum overflow.
+    #[test]
+    fn a_far_edge_one_before_the_near_edge_is_an_error_not_a_panic() {
+        for at in [4, 6] {
+            let mut data = header(2, 2, 2);
+            // The near edge, x then y, sits just past the far edge.
+            let far = u16::from_le_bytes([data[at + 4], data[at + 5]]);
+            data[at..at + 2].copy_from_slice(&(far + 2).to_le_bytes());
+            data[at + 4..at + 6].copy_from_slice(&(far + 1).to_le_bytes());
+            data.extend([0xC4, 7]);
+            assert_eq!(
+                decode_pcx_indices(&data).err(),
+                Some("invalid PCX dimensions")
+            );
+        }
     }
 
     #[test]

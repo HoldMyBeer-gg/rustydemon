@@ -1,0 +1,284 @@
+[package]
+name = "rustydemon-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rustydemon = { path = "../rustydemon" }
+rustydemon-blp2 = { path = "../rustydemon-blp2" }
+rustydemon-gr2 = { path = "../rustydemon-gr2" }
+rustydemon-lib = { path = "../rustydemon-lib" }
+rustydemon-mdx = { path = "../rustydemon-mdx" }
+rustydemon-messiah = { path = "../rustydemon-messiah" }
+rustydemon-mpk = { path = "../rustydemon-mpk" }
+
+# A workspace of its own: the fuzz targets need the nightly toolchain, and
+# the main workspace builds on stable.
+[workspace]
+
+# One target per file reader. `cargo +nightly fuzz list` names them, and
+# `cargo +nightly fuzz run <name>` runs one.
+
+[[bin]]
+name = "adt"
+path = "fuzz_targets/adt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_index"
+path = "fuzz_targets/archive_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blp"
+path = "fuzz_targets/blp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blte_decode"
+path = "fuzz_targets/blte_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d3_ani"
+path = "fuzz_targets/d3_ani.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d3_app"
+path = "fuzz_targets/d3_app.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d3_stl"
+path = "fuzz_targets/d3_stl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d3_tex"
+path = "fuzz_targets/d3_tex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d4_core_toc"
+path = "fuzz_targets/d4_core_toc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d4_texture_index"
+path = "fuzz_targets/d4_texture_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "db2"
+path = "fuzz_targets/db2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dds"
+path = "fuzz_targets/dds.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encoding"
+path = "fuzz_targets/encoding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gr2"
+path = "fuzz_targets/gr2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grp"
+path = "fuzz_targets/grp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_index"
+path = "fuzz_targets/local_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "m2"
+path = "fuzz_targets/m2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "m3"
+path = "fuzz_targets/m3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mdx"
+path = "fuzz_targets/mdx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messiah_mesh"
+path = "fuzz_targets/messiah_mesh.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messiah_repository"
+path = "fuzz_targets/messiah_repository.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messiah_texture"
+path = "fuzz_targets/messiah_texture.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpk_index"
+path = "fuzz_targets/mpk_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpk_payload"
+path = "fuzz_targets/mpk_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pcx"
+path = "fuzz_targets/pcx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pow"
+path = "fuzz_targets/pow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_d3"
+path = "fuzz_targets/root_d3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_install"
+path = "fuzz_targets/root_install.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_mndx"
+path = "fuzz_targets/root_mndx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_s1"
+path = "fuzz_targets/root_s1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_tvfs"
+path = "fuzz_targets/root_tvfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_wow"
+path = "fuzz_targets/root_wow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "skin"
+path = "fuzz_targets/skin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "static_blob"
+path = "fuzz_targets/static_blob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tex"
+path = "fuzz_targets/tex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false

@@ -178,14 +178,21 @@ impl WowRootHandler {
                 break;
             }
 
+            let past_an_id =
+                || CascError::InvalidData("MFST file ids add up past what an id holds".into());
             let mut file_data_ids = Vec::with_capacity(count);
             let mut fdid_acc = 0i32;
             for i in 0..count {
                 let delta =
                     i32::from_le_bytes(data[off + i * 4..off + i * 4 + 4].try_into().unwrap());
-                fdid_acc += delta;
-                file_data_ids.push(fdid_acc as u32);
-                fdid_acc += 1;
+                let id = fdid_acc.checked_add(delta).ok_or_else(past_an_id)?;
+                file_data_ids.push(id as u32);
+                // The next file's step is counted from the id after this one.
+                fdid_acc = match id.checked_add(1) {
+                    Some(next) => next,
+                    None if i + 1 == count => id,
+                    None => return Err(past_an_id()),
+                };
             }
             off += fdid_bytes;
 
@@ -299,5 +306,24 @@ mod hostile_tests {
             root.resize(0x18 + cut, 0);
             let _ = WowRootHandler::parse(&root);
         }
+    }
+
+    /// Found by the `root_wow` fuzz target. File ids are kept as steps
+    /// from the one before, and the sum used to be made unchecked.
+    #[test]
+    fn file_id_steps_that_add_up_past_what_an_id_holds_are_an_error() {
+        let mut root = MFST_MAGIC.to_le_bytes().to_vec();
+        root.extend_from_slice(&0u32.to_le_bytes()); // version 0: a file count
+        root.extend_from_slice(&0u32.to_le_bytes());
+        root.extend_from_slice(&2u32.to_le_bytes()); // two files in the block
+        root.extend_from_slice(&0u32.to_le_bytes()); // content flags
+        root.extend_from_slice(&LocaleFlags::EN_US.bits().to_le_bytes());
+        root.extend_from_slice(&i32::MAX.to_le_bytes());
+        root.extend_from_slice(&1i32.to_le_bytes());
+        root.resize(root.len() + 2 * 16 + 2 * 8, 0);
+        assert!(matches!(
+            WowRootHandler::parse(&root),
+            Err(CascError::InvalidData(_))
+        ));
     }
 }
