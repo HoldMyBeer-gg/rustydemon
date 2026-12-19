@@ -117,10 +117,11 @@ impl GrannyFile {
             };
             if let Some(target) = target {
                 match val {
+                    // Lengths of lists held in memory: the sum fits.
                     ElementValue::ReferenceArray(v) | ElementValue::ArrayOfReferences(v) => {
-                        *target += v.len();
+                        *target = target.saturating_add(v.len());
                     }
-                    ElementValue::Array(v) => *target += v.len(),
+                    ElementValue::Array(v) => *target = target.saturating_add(v.len()),
                     _ => {}
                 }
             }

@@ -80,25 +80,24 @@ const MAGIC_BE64_F7: [u8; 16] = [
 /// Check whether `data` starts with a known Granny magic.  Cheap: used
 /// by the preview plugin's `can_preview` to claim `.model` files.
 pub fn has_granny_magic(data: &[u8]) -> bool {
-    if data.len() < 16 {
+    let Some(m) = data.first_chunk::<16>() else {
         return false;
-    }
-    let m = &data[..16];
-    m == MAGIC_LE32_F6
-        || m == MAGIC_BE32_F6
-        || m == MAGIC_LE32_F7
-        || m == MAGIC_LE64_F7
-        || m == MAGIC_BE32_F7
-        || m == MAGIC_BE64_F7
+    };
+    *m == MAGIC_LE32_F6
+        || *m == MAGIC_BE32_F6
+        || *m == MAGIC_LE32_F7
+        || *m == MAGIC_LE64_F7
+        || *m == MAGIC_BE32_F7
+        || *m == MAGIC_BE64_F7
 }
 
 /// Decode the 32-byte header.  Returns the parsed struct plus the
 /// offset where the file-info block starts (always 32).
 pub fn parse_header(data: &[u8]) -> Result<(Header, usize)> {
-    if data.len() < 32 {
-        return Err(GrannyError::TooShort(data.len(), 32));
-    }
-    let magic: [u8; 16] = data[..16].try_into().unwrap();
+    let too_short = || GrannyError::TooShort(data.len(), 32);
+    let head = data.first_chunk::<32>().ok_or_else(too_short)?;
+    let (magic, fields) = head.split_first_chunk::<16>().ok_or_else(too_short)?;
+    let magic = *magic;
 
     let (endian, bits_64, extra_16) = if magic == MAGIC_LE32_F6 {
         (Endian::Little, false, false)
@@ -116,8 +115,8 @@ pub fn parse_header(data: &[u8]) -> Result<(Header, usize)> {
         return Err(GrannyError::BadMagic);
     };
 
-    let size = read_u32(&data[16..20], endian);
-    let format = read_u32(&data[20..24], endian);
+    let size = u32_at(fields, 0, endian)?;
+    let format = u32_at(fields, 4, endian)?;
     // Bytes 24..32 are reserved; we don't care what's there.
 
     Ok((
@@ -130,6 +129,33 @@ pub fn parse_header(data: &[u8]) -> Result<(Header, usize)> {
         },
         32,
     ))
+}
+
+/// The bytes `start..start + len` of `data`.
+pub(crate) fn span(data: &[u8], start: usize, len: usize) -> Result<&[u8]> {
+    // A sum past `usize` is past any slice too.
+    let end = start.saturating_add(len);
+    data.get(start..end).ok_or(GrannyError::OutOfRange {
+        start,
+        end,
+        have: data.len(),
+    })
+}
+
+/// The u32 whose four bytes start at `off` in `data`.
+pub(crate) fn u32_at(data: &[u8], off: usize, endian: Endian) -> Result<u32> {
+    let bytes = data
+        .get(off..)
+        .and_then(|rest| rest.first_chunk::<4>())
+        .ok_or(GrannyError::OutOfRange {
+            start: off,
+            end: off.saturating_add(4),
+            have: data.len(),
+        })?;
+    Ok(match endian {
+        Endian::Little => u32::from_le_bytes(*bytes),
+        Endian::Big => u32::from_be_bytes(*bytes),
+    })
 }
 
 /// Read a little/big-endian u32 from a 4-byte slice.  Panics on the

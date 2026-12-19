@@ -20,7 +20,7 @@
 //! every test harness should check it first.
 
 use crate::error::{GrannyError, Result};
-use crate::header::{read_i32, read_u32, Endian};
+use crate::header::{span, u32_at, Endian};
 use crate::reference::Reference;
 
 /// Parsed file-info block.
@@ -43,34 +43,34 @@ const BASE_SIZE: usize = 40;
 /// offset of the byte immediately after the padded block (i.e. where
 /// the first sector header starts).
 pub fn parse_file_info(data: &[u8], off: usize, endian: Endian) -> Result<(FileInfo, usize)> {
-    check_range(data, off, BASE_SIZE)?;
-    let s = &data[off..];
+    let s = span(data, off, BASE_SIZE)?;
+    let u = |at: usize| u32_at(s, at, endian);
 
-    let format_version = read_i32(&s[0..4], endian);
-    let total_size = read_u32(&s[4..8], endian);
-    let crc32 = read_u32(&s[8..12], endian);
-    let file_info_size = read_u32(&s[12..16], endian);
-    let sector_count = read_u32(&s[16..20], endian);
+    let format_version = u(0)? as i32;
+    let total_size = u(4)?;
+    let crc32 = u(8)?;
+    let file_info_size = u(12)?;
+    let sector_count = u(16)?;
     let type_ref = Reference {
-        sector: read_u32(&s[20..24], endian),
-        position: read_u32(&s[24..28], endian),
+        sector: u(20)?,
+        position: u(24)?,
     };
     let root_ref = Reference {
-        sector: read_u32(&s[28..32], endian),
-        position: read_u32(&s[32..36], endian),
+        sector: u(28)?,
+        position: u(32)?,
     };
-    let tag = read_u32(&s[36..40], endian);
+    let tag = u(36)?;
 
     if file_info_size < BASE_SIZE as u32 {
+        // The same range the fields above were just read from.
         return Err(GrannyError::OutOfRange {
             start: off,
-            end: off + BASE_SIZE,
+            end: off.saturating_add(BASE_SIZE),
             have: data.len(),
         });
     }
 
-    let next = off + file_info_size as usize;
-    check_range(data, 0, next)?;
+    let next = check_range(data, off, file_info_size as usize)?;
 
     Ok((
         FileInfo {
@@ -87,18 +87,20 @@ pub fn parse_file_info(data: &[u8], off: usize, endian: Endian) -> Result<(FileI
     ))
 }
 
-fn check_range(data: &[u8], start: usize, len: usize) -> Result<()> {
+/// Where a block of `len` bytes at `start` ends, if `data` holds all of
+/// it.  The error counts from the start of the file.
+fn check_range(data: &[u8], start: usize, len: usize) -> Result<usize> {
     let end = start.checked_add(len).ok_or(GrannyError::OutOfRange {
-        start,
+        start: 0,
         end: usize::MAX,
         have: data.len(),
     })?;
     if end > data.len() {
         return Err(GrannyError::OutOfRange {
-            start,
+            start: 0,
             end,
             have: data.len(),
         });
     }
-    Ok(())
+    Ok(end)
 }

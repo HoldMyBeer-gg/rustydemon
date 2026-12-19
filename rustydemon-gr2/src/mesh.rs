@@ -76,12 +76,12 @@ fn extract_mesh(mesh_fields: &[Element]) -> Option<Mesh> {
         let p = find_f32_array(v, "Position").unwrap_or([0.0; 4]);
         let pos = [p[0], p[1], p[2]];
         positions.push(pos);
-        for axis in 0..3 {
-            if pos[axis] < bbox_min[axis] {
-                bbox_min[axis] = pos[axis];
+        for ((lo, hi), &at) in bbox_min.iter_mut().zip(&mut bbox_max).zip(&pos) {
+            if at < *lo {
+                *lo = at;
             }
-            if pos[axis] > bbox_max[axis] {
-                bbox_max[axis] = pos[axis];
+            if at > *hi {
+                *hi = at;
             }
         }
 
@@ -274,9 +274,9 @@ fn find_f32_array(elements: &[Element], name: &str) -> Option<[f32; 4]> {
             _ => return None,
         };
         let mut out = [0.0f32; 4];
-        for (i, v) in items.iter().take(4).enumerate() {
+        for (slot, v) in out.iter_mut().zip(items) {
             if let ElementValue::F32(f) = v {
-                out[i] = *f;
+                *slot = *f;
             }
         }
         Some(out)
