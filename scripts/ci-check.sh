@@ -59,4 +59,13 @@ cargo clippy -p rustydemon-lib --features cdn --all-targets -- \
     -A clippy::redundant_closure_for_method_calls \
     -A clippy::cloned_instead_of_copied
 
+# ── 5. Dependency rules ────────────────────────────────────────────────────
+# CI also checks advisories; that needs the network, so it is left to CI.
+if cargo deny --version >/dev/null 2>&1; then
+    step "cargo deny check bans licenses sources"
+    cargo deny check bans licenses sources
+else
+    step "cargo-deny is not installed: skipping (cargo install cargo-deny --locked)"
+fi
+
 printf '\n\033[1;32m[ci-check] all checks passed\033[0m\n'
