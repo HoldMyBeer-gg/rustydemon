@@ -41,6 +41,9 @@
 //! Every SNO also opens as `sno/<id>` (the `Base` copy first), for formats
 //! that refer to other files by SNO ID. Those aliases are not listed.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 
 use crate::{

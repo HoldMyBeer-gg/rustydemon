@@ -7,6 +7,9 @@
 //! only works for `payload/` files with pow2 dims ≥ 64; everything else
 //! (NPOT, small textures, paylow/paymed mip streams) needs the descriptor.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use rustydemon_lib::root::d4_texture::BlockFormat;
 
 /// Attempt to decode a .tex file into RGBA pixels.

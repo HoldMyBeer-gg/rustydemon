@@ -11,6 +11,9 @@
 //! - `.blp` / BLP texture (`rustydemon-blp2`)
 //! - `.texture` / D2R `<DE(` container
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 #[path = "../../rustydemon/src/preview/m2_lite.rs"]
 mod m2_lite;
 use m2_lite::M2Lite;

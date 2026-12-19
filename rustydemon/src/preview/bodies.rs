@@ -11,6 +11,9 @@
 //! This lists the bodies by name and finds them by what the user has typed
 //! so far.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use super::character::{Data, Source};
 use super::db2::Table;
 

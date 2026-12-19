@@ -18,6 +18,9 @@
 //!
 //! The strings follow the array, each NUL-terminated.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 const SNO_MAGIC: u32 = 0xDEAD_BEEF;

@@ -12,6 +12,9 @@
 //! Keep this module feature-gated so default builds stay network-free and
 //! don't drag a TLS stack into the dependency tree.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::{
     fs,
     io::{self, Read},

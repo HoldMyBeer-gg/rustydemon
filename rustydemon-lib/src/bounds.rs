@@ -1,5 +1,8 @@
 //! Checks on numbers a file states about itself.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use crate::error::CascError;
 
 /// The number of `each`-byte records a file says it holds.

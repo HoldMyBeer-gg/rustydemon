@@ -7,6 +7,9 @@
 //! pivot, which is how the game composes them before any animation.
 //! Sequences become animations by [`animations`].
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 
 use super::gltf;

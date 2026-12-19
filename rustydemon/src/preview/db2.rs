@@ -20,6 +20,9 @@
 //! hands those over as zeros (see `CascHandler::open_file_by_fdid_partial`);
 //! a section with a key and nothing but zeros is skipped.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 
 /// One row: its id, and the requested fields in the order asked for.  Each

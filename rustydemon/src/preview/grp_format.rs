@@ -16,6 +16,9 @@
 //! picks one by context (the map's tileset for units, others for effects and
 //! menus).
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// One frame: a rectangle of palette indices placed at `(x, y)` in the canvas.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Frame {

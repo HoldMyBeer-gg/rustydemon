@@ -3,8 +3,19 @@
 // window). Switch to the GUI subsystem for release builds. Debug builds
 // keep the console so stderr / eprintln diagnostics stay visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The file readers take every number from a file: no index or sum goes
+// unchecked. A reader that opens with an allow for these two is not
+// converted yet. Next, smallest first: the short ones under preview, then
+// text_preview, vid_preview, tex_preview and pow_preview.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
 
+// The window and its drawing work on numbers of their own making.
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod app;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod audio;
 mod deep_search;
 mod installs;
@@ -13,8 +24,10 @@ pub mod pow_preview;
 mod preview;
 pub mod tex_preview;
 pub mod text_preview;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod ui;
 pub mod vid_preview;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod viewport3d;
 
 use app::CascExplorerApp;

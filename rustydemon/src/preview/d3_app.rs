@@ -50,6 +50,9 @@
 //! marker in the material's data, and the caller keeps the first that
 //! opens as a texture.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{ExportAction, Mesh3dCpu, MeshBatch, MeshMaterial, PreviewOutput, SiblingFetcher};

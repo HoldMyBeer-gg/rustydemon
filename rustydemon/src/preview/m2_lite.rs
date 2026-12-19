@@ -10,6 +10,9 @@
 //! Every offset and count comes from the file and is checked against the
 //! data before use; nothing is allocated from an unchecked count.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// What the preview needs from an M2.
 #[derive(Debug, Clone, PartialEq)]
 pub struct M2Lite {

@@ -28,6 +28,9 @@
 //!
 //! Formats 4, 7 and 23 (seven files on a full install) are not decoded.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 const SNO_MAGIC: u32 = 0xDEAD_BEEF;
 const TEXTURE_KIND: u32 = 0x2F;
 const MIP_TABLE: usize = 0x38;

@@ -1,3 +1,6 @@
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// Compute the Bob Jenkins 96-bit hash used by CASC for filename lookup.
 ///
 /// The input string is normalised before hashing: forward slashes are replaced

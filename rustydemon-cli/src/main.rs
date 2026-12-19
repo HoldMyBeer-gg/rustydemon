@@ -21,6 +21,14 @@
 //! rustydemon-cli inspect ~/Downloads/LadySylvanasWindrunner.m2
 //! ```
 
+// What is read from a file is checked before it is used as an index or
+// summed. A module that opens with an allow for these two is not converted
+// yet: render first, then inspect.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
 mod inspect;
 pub mod render;
 

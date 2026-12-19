@@ -13,6 +13,9 @@
 //! not read here.  Rotations are four signed shorts; 32767, 32767, 32767,
 //! -1 is the identity.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use super::m2_lite::{body_of, F_ANIMATIONS, F_BONES};
 
 const SEQUENCE_SIZE: usize = 64;

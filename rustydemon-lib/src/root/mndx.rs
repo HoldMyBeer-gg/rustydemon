@@ -9,6 +9,9 @@
 //!
 //! Reference: CASCExplorer / CascLib `MNDXRootHandler.cs`.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::{
     collections::HashMap,
     io::{Cursor, Read, Seek, SeekFrom},

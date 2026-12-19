@@ -13,6 +13,9 @@
 //! This takes the first choice of every option, which is what the creation
 //! screen shows before the player touches anything.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::{HashMap, HashSet};
 
 use super::bodies::Body;

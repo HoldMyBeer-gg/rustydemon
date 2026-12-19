@@ -66,6 +66,9 @@
 //! is easy to get wrong by eyeballing hex dumps and cost me most of a
 //! session: match `CaptureIndexEntry` in `CascIndexFiles.cpp` exactly.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::{fs, io, path::Path};
 
 use crate::{error::CascError, types::Md5Hash};
