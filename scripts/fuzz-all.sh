@@ -15,18 +15,23 @@ cd "$(git rev-parse --show-toplevel)"
 seconds="${1:-20}"
 shift || true
 
+# Build for the toolchain's own system. A prebuilt cargo-fuzz picks the one
+# it was built for, which on Linux is musl, and the sanitizer cannot link
+# against a static libc.
+host="$(rustc +nightly -vV | sed -n 's/^host: //p' | tr -d '\r')"
+
 if [[ $# -gt 0 ]]; then
     targets=("$@")
 else
     mapfile -t targets < <(cargo +nightly fuzz list | tr -d '\r')
 fi
 
-cargo +nightly fuzz build
+cargo +nightly fuzz build --target "$host"
 
 for target in "${targets[@]}"; do
     printf '\n\033[1;36m[fuzz]\033[0m %s for %ss\n' "$target" "$seconds"
     # A single input that takes over ten seconds, or over 2 GB, is a find.
-    cargo +nightly fuzz run "$target" -- \
+    cargo +nightly fuzz run --target "$host" "$target" -- \
         -max_total_time="$seconds" \
         -timeout=10 \
         -rss_limit_mb=2048 \
