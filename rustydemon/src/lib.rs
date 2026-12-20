@@ -19,6 +19,7 @@ mod app;
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod audio;
 mod deep_search;
+mod gamescope;
 mod installs;
 mod launch_args;
 pub mod pow_preview;
@@ -39,15 +40,23 @@ use app::CascExplorerApp;
 /// The main window. The app id is what a Wayland desktop matches against
 /// installed desktop entries to find the icon; the icon given here only
 /// reaches X11 and Windows.
-fn viewport() -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default()
+///
+/// Under gamescope it fills the screen: there is no window chrome there to
+/// maximise it with.
+fn viewport(fullscreen: bool) -> egui::ViewportBuilder {
+    let builder = egui::ViewportBuilder::default()
         .with_title(app::APP_TITLE)
         .with_app_id(app::APP_ID)
         .with_inner_size([1100.0, 700.0])
         .with_min_inner_size([800.0, 500.0])
         .with_icon(
             eframe::icon_data::from_png_bytes(include_bytes!("../icon.png")).unwrap_or_default(),
-        )
+        );
+    if fullscreen {
+        builder.with_fullscreen(true)
+    } else {
+        builder
+    }
 }
 
 /// Open the window and run until it is closed.
@@ -60,7 +69,7 @@ pub fn run() -> eframe::Result {
     let problem = args.problem;
 
     let native_options = eframe::NativeOptions {
-        viewport: viewport(),
+        viewport: viewport(gamescope::here()),
         ..Default::default()
     };
 
@@ -94,7 +103,7 @@ mod app_id_tests {
     #[test]
     fn the_window_is_identified_by_the_name_of_its_desktop_entry() {
         assert_eq!(
-            super::viewport().app_id.as_deref(),
+            super::viewport(false).app_id.as_deref(),
             Some(crate::app::APP_ID)
         );
         let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -106,7 +115,7 @@ mod app_id_tests {
     #[test]
     fn the_window_keeps_its_title() {
         assert_eq!(
-            super::viewport().title.as_deref(),
+            super::viewport(false).title.as_deref(),
             Some(crate::app::APP_TITLE)
         );
     }

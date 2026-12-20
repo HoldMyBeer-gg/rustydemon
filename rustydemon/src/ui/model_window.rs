@@ -219,6 +219,18 @@ fn body(
 /// How many sets the search box offers at once.
 const SUGGESTIONS: usize = 8;
 
+/// The window, which fills the screen under gamescope like the main one.
+pub(crate) fn builder(fullscreen: bool) -> egui::ViewportBuilder {
+    let builder = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([900.0, 900.0]);
+    if fullscreen {
+        builder.with_fullscreen(true)
+    } else {
+        builder
+    }
+}
+
 /// Whether a World of Warcraft install is open and done loading: the
 /// character viewer is WoW's.
 pub fn is_wow(app: &CascExplorerApp) -> bool {
@@ -296,9 +308,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
     let mut typed = std::mem::take(&mut app.set_query);
     let wearing = app.worn_name.clone();
 
-    let builder = egui::ViewportBuilder::default()
-        .with_title(TITLE)
-        .with_inner_size([900.0, 900.0]);
+    let builder = builder(crate::gamescope::here());
     let id = egui::ViewportId::from_hash_of("model_window");
     let (asked, closed) = ctx.show_viewport_immediate(id, builder, |ui, _class| {
         let row = Armour {
