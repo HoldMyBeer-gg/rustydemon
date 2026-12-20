@@ -24,6 +24,10 @@ pub const OPEN: &str = "Open in window";
 pub const MOVED: &str = "Shown in the model window.";
 /// In the window, when the selection is not a model.
 pub const NOTHING: &str = "Type a race above, or select a model in the main window.";
+/// The same, for a game with no races to type.
+pub const NO_MODEL: &str = "Select a model in the main window.";
+/// On the button that closes the window.
+pub const CLOSE: &str = "Close";
 /// The name of the character search box.
 pub const BODY_SEARCH: &str = "Character";
 /// The name of the set search box.
@@ -157,6 +161,8 @@ struct Asked {
     /// The body file to show.
     open: Option<u32>,
     dress: Option<Dress>,
+    /// Close was pressed, or Escape.
+    close: bool,
 }
 
 /// The armour row's state for one frame.
@@ -168,36 +174,66 @@ struct Armour<'a> {
 }
 
 /// What the window shows.  Returns what was asked for in its rows.
+///
+/// `wow` is the character and armour rows.  Races and armour sets are
+/// World of Warcraft's, so another game's model is shown without them.
 fn body(
     ui: &mut egui::Ui,
     mesh: Option<Arc<Mesh3dCpu>>,
-    who: Character<'_>,
-    row: Armour<'_>,
+    wow: Option<(Character<'_>, Armour<'_>)>,
 ) -> Asked {
     let frame = egui::Frame::central_panel(ui.style()).fill(rd::BG_APP);
     frame
         .show(ui, |ui| {
-            let open = character(ui, who);
+            // Under gamescope there is no title bar to close it from.
+            let mut close =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close |= ui.button(CLOSE).clicked();
+            });
+            let (open, row) = match wow {
+                Some((who, row)) => (character(ui, who), Some(row)),
+                None => (None, None),
+            };
+            let nothing = if row.is_some() { NOTHING } else { NO_MODEL };
             let dress = match mesh {
                 Some(mesh) => {
-                    let dress = armour(ui, row.typed, row.suggestions, row.wearing, row.problem);
+                    let dress = row.and_then(|row| {
+                        armour(ui, row.typed, row.suggestions, row.wearing, row.problem)
+                    });
                     ui.label(egui::RichText::new(HINT).color(rd::FG_MUTED));
                     let size = ui.available_size().max(egui::Vec2::splat(64.0));
                     crate::viewport3d::paint_mesh_sized(ui, mesh, size);
                     dress
                 }
                 None => {
-                    ui.label(egui::RichText::new(NOTHING).color(rd::FG_MUTED));
+                    ui.label(egui::RichText::new(nothing).color(rd::FG_MUTED));
                     None
                 }
             };
-            Asked { open, dress }
+            Asked { open, dress, close }
         })
         .inner
 }
 
 /// How many sets the search box offers at once.
 const SUGGESTIONS: usize = 8;
+
+/// Whether a World of Warcraft install is open and done loading: the
+/// character viewer is WoW's.
+pub fn is_wow(app: &CascExplorerApp) -> bool {
+    !app.loading
+        && app
+            .handler
+            .as_ref()
+            .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft)
+}
+
+/// Whether the window may stay open.  Outside World of Warcraft it is only
+/// a bigger view of the selected model, so it needs one.
+fn may_stay_open(wow: bool, has_model: bool) -> bool {
+    wow || has_model
+}
 
 /// Draw the window, if it is open.  Closing it clears the flag.
 pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
@@ -209,6 +245,11 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
         .as_ref()
         .and_then(|s| s.preview.as_ref())
         .and_then(mesh_of);
+    let wow = is_wow(app);
+    if !may_stay_open(wow, mesh.is_some()) {
+        app.model_window_open = false;
+        return;
+    }
     // The set list is read only once something is typed: other games
     // have none, and it costs a moment the first time.
     let mut suggestions = Vec::new();
@@ -271,7 +312,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
             suggestions: &bodies,
             problem: body_problem.as_deref(),
         };
-        let asked = body(ui, mesh.clone(), who, row);
+        let asked = body(ui, mesh.clone(), wow.then_some((who, row)));
         (asked, ui.input(|i| i.viewport().close_requested()))
     });
     app.body_query = who;
@@ -299,7 +340,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
         app.pending_preview_override = Some(current);
         ctx.request_repaint();
     }
-    if closed {
+    if closed || asked.close {
         app.model_window_open = false;
     }
 }
@@ -366,8 +407,7 @@ mod tests {
             body(
                 ui,
                 Some(triangle()),
-                nobody(&mut String::new()),
-                no_armour(&mut String::new()),
+                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
             );
         });
         assert!(canvas);
@@ -426,8 +466,7 @@ mod tests {
             body(
                 ui,
                 None,
-                nobody(&mut String::new()),
-                no_armour(&mut String::new()),
+                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
             );
         });
         assert!(nodes
@@ -516,11 +555,72 @@ mod tests {
             body(
                 ui,
                 None,
-                nobody(&mut String::new()),
-                no_armour(&mut String::new()),
+                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
             );
         });
         assert!(!canvas);
         assert!(words.contains(&NOTHING.to_string()), "{words:?}");
+    }
+
+    #[test]
+    fn a_model_of_another_game_gets_no_character_or_armour_rows() {
+        let nodes = nodes(|ui| {
+            body(ui, Some(triangle()), None);
+        });
+        assert!(nodes.iter().any(|n| n.role() == Role::Canvas));
+        assert!(
+            !nodes.iter().any(|n| n.role() == Role::TextInput),
+            "races and armour sets are World of Warcraft's"
+        );
+    }
+
+    #[test]
+    fn with_no_model_another_game_is_not_told_to_type_a_race() {
+        let (_, words) = drawn(|ui| {
+            body(ui, None, None);
+        });
+        assert!(!words.contains(&NOTHING.to_string()), "{words:?}");
+        assert!(words.contains(&NO_MODEL.to_string()), "{words:?}");
+    }
+
+    /// Under gamescope the window has no title bar, so it needs its own
+    /// way out.
+    #[test]
+    fn the_window_has_a_close_button() {
+        let (_, words) = drawn(|ui| {
+            body(ui, Some(triangle()), None);
+        });
+        assert!(words.contains(&CLOSE.to_string()), "{words:?}");
+    }
+
+    #[test]
+    fn escape_asks_the_window_to_close() {
+        let ctx = egui::Context::default();
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut close = false;
+        let input = egui::RawInput {
+            events: vec![escape],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            close = body(ui, None, None).close;
+        });
+        out.textures_delta.clear();
+        assert!(close);
+    }
+
+    /// Outside World of Warcraft the window is only a bigger view of the
+    /// selected model; in WoW it is also the character viewer.
+    #[test]
+    fn outside_wow_the_window_stays_open_only_with_a_model() {
+        assert!(!may_stay_open(false, false));
+        assert!(may_stay_open(false, true));
+        assert!(may_stay_open(true, false));
     }
 }
