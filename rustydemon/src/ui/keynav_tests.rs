@@ -174,25 +174,15 @@ fn right_and_left_open_and_close_folders() {
 }
 
 #[test]
-fn landing_on_a_file_in_the_tree_previews_it() {
-    let mut w = Window::new("preview");
-    w.press(&[Down, Down, Down]);
-    assert_eq!(w.previewed(), None);
-    w.press(&[Down]);
-    assert_eq!(w.at(), "tree: readme.txt");
-    assert_eq!(w.previewed(), Some(5));
-}
-
-#[test]
 fn enter_opens_a_folder_and_moves_into_it() {
     let mut w = Window::new("enter");
     w.press(&[Down, Down, Key::Enter]);
     assert_eq!(w.app.browsed_folder.as_deref(), Some("art"));
     assert_eq!(w.at(), "files: sub");
-    w.press(&[Down]);
+    w.press(&[Down, Key::Enter]);
     assert_eq!(w.at(), "files: a.txt");
     assert_eq!(w.marked(), [2]);
-    w.press(&[Down]);
+    w.press(&[Down, Key::Enter]);
     assert_eq!(w.marked(), [3]);
 }
 
@@ -235,7 +225,7 @@ fn clicking_a_folder_previews_nothing() {
 #[test]
 fn crossing_back_keeps_the_marked_files() {
     let mut w = Window::new("keep-marks");
-    w.press(&[Down, Down, Key::Enter, Down]);
+    w.press(&[Down, Down, Key::Enter, Down, Key::Enter]);
     w.app.multi_selected.insert(3);
     w.press(&[Left, Down, Down, Right]);
     assert_eq!(w.at(), "files: a.txt");
@@ -265,19 +255,20 @@ fn an_empty_middle_column_is_not_entered_later() {
     assert_eq!(w.at(), "tree: long");
 }
 
-/// Holding an arrow runs past files without loading each one.
+/// Holding an arrow runs past files without loading any, even where it
+/// stops: Enter opens the one it stopped on.
 #[test]
-fn a_held_arrow_previews_only_where_it_stops() {
+fn a_held_arrow_opens_nothing() {
     let mut w = Window::new("held");
     w.press(&[Down, Down, Key::Enter]);
     let none = Modifiers::NONE;
-    w.frame(vec![key(Down, true, none)], none);
-    assert_eq!(w.marked(), [2]);
-    w.frame(vec![key(Down, true, none)], none);
-    w.frame(vec![key(Down, true, none)], none);
-    assert_eq!(w.at(), "files: c.txt");
-    assert_eq!(w.marked(), [2]);
+    for _ in 0..3 {
+        w.frame(vec![key(Down, true, none)], none);
+    }
     w.frame(vec![key(Down, false, none)], none);
+    assert_eq!(w.at(), "files: c.txt");
+    assert_eq!(w.marked(), Vec::<u64>::new());
+    w.press(&[Key::Enter]);
     assert_eq!(w.marked(), [4]);
 }
 
@@ -343,7 +334,7 @@ fn select_all_still_works_with_a_row_focused() {
 #[test]
 fn ctrl_arrows_and_space_mark_several_files() {
     let mut w = Window::new("mark");
-    w.press(&[Down, Down, Key::Enter, Down]);
+    w.press(&[Down, Down, Key::Enter, Down, Key::Enter]);
     w.press_with(Down, Modifiers::CTRL);
     w.press_with(Down, Modifiers::CTRL);
     assert_eq!(w.marked(), [2]);
@@ -383,4 +374,31 @@ fn down_after_a_search_enters_the_results() {
     assert_eq!(w.at(), "files: one");
     w.press(&[Down]);
     assert_eq!(w.at(), "files: two");
+}
+
+/// Up and down only move the outline. Nothing opens until Enter or a
+/// click, so a clicked row keeps its highlight while the arrows wander.
+#[test]
+fn arrows_in_the_middle_column_only_move_the_outline() {
+    let mut w = Window::new("outline-files");
+    w.press(&[Down, Down, Key::Enter]);
+    w.press(&[Down]);
+    assert_eq!(w.at(), "files: a.txt");
+    assert_eq!(w.marked(), Vec::<u64>::new());
+    assert_eq!(w.previewed(), None);
+    w.press(&[Key::Enter]);
+    assert_eq!(w.marked(), [2]);
+    w.press(&[Down]);
+    assert_eq!(w.at(), "files: b.txt");
+    assert_eq!(w.marked(), [2], "the row Enter opened stays the one shown");
+}
+
+#[test]
+fn arrows_in_the_tree_only_move_the_outline() {
+    let mut w = Window::new("outline-tree");
+    w.press(&[Down, Down, Down, Down]);
+    assert_eq!(w.at(), "tree: readme.txt");
+    assert_eq!(w.previewed(), None);
+    w.press(&[Key::Enter]);
+    assert_eq!(w.previewed(), Some(5));
 }
