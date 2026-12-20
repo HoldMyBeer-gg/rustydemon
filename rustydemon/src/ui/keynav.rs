@@ -62,8 +62,6 @@ struct State {
     /// The row Tab stops at: the last one to have the focus.
     stop: Option<Id>,
     goal: Option<Goal>,
-    /// A row the arrows landed on that has not been told yet.
-    owed: Option<Id>,
     /// Rows that fit on screen.
     page: usize,
 }
@@ -71,7 +69,8 @@ struct State {
 /// What the keyboard asks of a row, and how it must sense input.
 pub struct Placed {
     pub sense: Sense,
-    /// The arrows landed here: a file should be previewed.
+    /// Enter opened a folder and the keyboard landed here: a file should
+    /// be previewed.  The arrows alone never set this.
     pub arrived: bool,
     /// Open the folder in place if it is closed, close it if it is open.
     pub toggle: bool,
@@ -81,9 +80,6 @@ pub struct Rows {
     column: Column,
     state: State,
     toggle: Option<Id>,
-    /// Tell the owed row now, even though a key is still down.
-    settled: bool,
-    key_held: bool,
     up: bool,
     next_goal: Option<Goal>,
 }
@@ -146,8 +142,6 @@ impl Rows {
             column,
             state,
             toggle: None,
-            settled: false,
-            key_held: ctx.input(|i| KEYS.iter().any(|k| i.key_down(*k))),
             up: false,
             next_goal: None,
         };
@@ -158,9 +152,6 @@ impl Rows {
 
     fn read_keys(&mut self, ctx: &Context, before: &[Row]) {
         let focused = ctx.memory(|m| m.focused());
-        if self.state.owed != focused {
-            self.state.owed = None;
-        }
         let place_of = |id: Id| before.iter().position(|r| r.id == id);
         let mut at = focused.and_then(place_of);
         if before.is_empty() || (at.is_none() && (focused.is_some() || !enters(ctx, self.column))) {
@@ -168,19 +159,16 @@ impl Rows {
         }
         self.up = at.is_some() && ctx.input(|i| i.key_pressed(Key::Backspace));
 
-        let presses: Vec<(Key, bool, egui::Modifiers)> = ctx.input(|i| {
+        let presses: Vec<Key> = ctx.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
                     Event::Key {
                         key,
                         pressed: true,
-                        repeat,
                         modifiers,
                         ..
-                    } if KEYS.contains(key) && !modifiers.shift && !modifiers.alt => {
-                        Some((*key, *repeat, *modifiers))
-                    }
+                    } if KEYS.contains(key) && !modifiers.shift && !modifiers.alt => Some(*key),
                     _ => None,
                 })
                 .collect()
@@ -192,7 +180,7 @@ impl Rows {
         let last = before.len() - 1;
         let page = self.state.page.max(1);
         let start = at;
-        for (key, repeat, modifiers) in presses {
+        for key in presses {
             let to = match at {
                 None if matches!(key, Key::ArrowUp | Key::ArrowDown) => {
                     self.state.stop.and_then(place_of).unwrap_or(0)
@@ -214,14 +202,9 @@ impl Rows {
                     _ => i,
                 },
             };
-            if at != Some(to) {
-                at = Some(to);
-                // With Ctrl held the arrows only move, so that Ctrl+Space
-                // can mark files one by one.
-                let marking = modifiers.ctrl || modifiers.command;
-                self.state.owed = (!marking).then_some(before[to].id);
-                self.settled = !repeat;
-            }
+            // The keys only move the outline: Enter, Space or a click
+            // opens the row it is on.
+            at = Some(to);
         }
         if let Some(i) = at.filter(|_| at != start) {
             ctx.memory_mut(|m| m.request_focus(before[i].id));
@@ -289,10 +272,7 @@ impl Rows {
             ctx.memory_mut(|m| m.request_focus(id));
         }
         let focused = ctx.memory(|m| m.has_focus(id));
-        let arrived = opened || (self.state.owed == Some(id) && (self.settled || !self.key_held));
-        if arrived {
-            self.state.owed = None;
-        }
+        let arrived = opened;
         Placed {
             sense: if focused || self.state.stop == Some(id) {
                 Sense::click()

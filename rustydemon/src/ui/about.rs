@@ -62,6 +62,9 @@ pub fn show_window(
         .anchor(egui::Align2::CENTER_CENTER, offset)
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(0.0))
         .show(ctx, |ui| about_body(ui, &logo, &mut keep_open));
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        keep_open = false;
+    }
     if !keep_open {
         *open = false;
     }
@@ -429,5 +432,31 @@ mod a11y_tests {
     fn link_card_fill_is_a_faint_tint() {
         let [r, g, b, a] = super::CARD_FILL.to_array();
         assert!(r <= a && g <= a && b <= a, "{:?}", super::CARD_FILL);
+    }
+
+    #[test]
+    fn escape_closes_the_about_window() {
+        let ctx = egui::Context::default();
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut open = true;
+        let mut logo = None;
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        for events in [vec![], vec![escape]] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                super::show_window(ui.ctx(), &mut open, &mut logo, bounds);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(!open);
     }
 }
