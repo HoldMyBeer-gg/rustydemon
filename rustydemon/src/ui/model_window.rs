@@ -188,8 +188,11 @@ fn body(
             // Under gamescope there is no title bar to close it from.
             let mut close =
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close |= ui.button(CLOSE).clicked();
+            // In a row of its own: laid out alone it takes the whole height.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.button(CLOSE).clicked();
+                });
             });
             let (open, row) = match wow {
                 Some((who, row)) => (character(ui, who), Some(row)),
@@ -601,6 +604,29 @@ mod tests {
             body(ui, Some(triangle()), None);
         });
         assert!(words.contains(&CLOSE.to_string()), "{words:?}");
+    }
+
+    /// The Close button sits in a row at the top and leaves the rest of
+    /// the window to the model.  Laid out on its own it took the whole
+    /// height, sat halfway down and left the model no room.
+    #[test]
+    fn the_close_button_is_at_the_top_and_the_model_fills_the_rest() {
+        use crate::ui::a11y::testing::{bounds_of, nodes_sized};
+        let nodes = nodes_sized([900.0, 900.0], |ui| {
+            body(ui, Some(triangle()), None);
+        });
+        let close = bounds_of(&nodes, CLOSE);
+        assert!(close.y0 < 60.0, "Close is at y {}", close.y0);
+        let canvas = nodes
+            .iter()
+            .find(|n| n.role() == Role::Canvas)
+            .and_then(|n| n.bounds())
+            .expect("a canvas with bounds");
+        assert!(
+            canvas.height() > 600.0,
+            "the model is only {} tall",
+            canvas.height()
+        );
     }
 
     #[test]
