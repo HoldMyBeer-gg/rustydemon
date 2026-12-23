@@ -3828,12 +3828,20 @@ dependencies = [
  "rustydemon",
  "rustydemon-blp2",
  "rustydemon-frostbite",
+ "rustydemon-gawb",
  "rustydemon-gr2",
  "rustydemon-lib",
  "rustydemon-mdx",
  "rustydemon-messiah",
  "rustydemon-mpk",
  "rustydemon-myp",
+]
+
+[[package]]
+name = "rustydemon-gawb"
+version = "0.10.1"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

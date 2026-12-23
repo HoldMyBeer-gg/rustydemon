@@ -3993,6 +3993,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustydemon-gawb"
+version = "0.10.1"
+dependencies = [
+ "rustydemon-myp",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "rustydemon-gr2"
 version = "0.10.1"
 dependencies = [
