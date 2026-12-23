@@ -90,6 +90,10 @@ crate = "rustydemon-myp"
 
 [[licenses.exceptions]]
 allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-gawb"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
 crate = "rustydemon-frostbite"
 
 [bans]

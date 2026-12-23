@@ -1,0 +1,17 @@
+[package]
+name         = "rustydemon-gawb"
+description  = "Rust library for reading GAWB models (the .gr2 files of Star Wars: The Old Republic)"
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+license-file.workspace = true
+repository.workspace = true
+readme               = "README.md"
+keywords             = ["gawb", "gr2", "model", "swtor", "mesh"]
+categories           = ["parser-implementations", "game-development"]
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+rustydemon-myp = { version = "0.10.1", path = "../rustydemon-myp" }

@@ -2,6 +2,7 @@
 members = [
     "rustydemon-blp2",
     "rustydemon-frostbite",
+    "rustydemon-gawb",
     "rustydemon-gr2",
     "rustydemon-lib",
     "rustydemon-mdx",
