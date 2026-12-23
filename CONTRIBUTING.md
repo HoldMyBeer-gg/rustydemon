@@ -20,7 +20,8 @@ git push && git push origin v0.7.0
 ```
 
 The script publishes rustydemon-blp2, rustydemon-gr2, rustydemon-mpk, rustydemon-mdx,
-rustydemon-messiah, rustydemon-frostbite, rustydemon-myp and rustydemon-lib, in that order, so crates.io never
+rustydemon-messiah, rustydemon-frostbite, rustydemon-myp, rustydemon-gawb and
+rustydemon-lib, in that order, so crates.io never
 sees a crate whose dependency is not there yet. The pushed tag starts the
 release workflow, which builds the GUI and CLI for Linux, macOS and Windows,
 attaches them with SHA-256 sums and a build attestation, and publishes the

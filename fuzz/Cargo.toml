@@ -11,6 +11,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 rustydemon = { path = "../rustydemon" }
 rustydemon-blp2 = { path = "../rustydemon-blp2" }
+rustydemon-gawb = { path = "../rustydemon-gawb" }
 rustydemon-gr2 = { path = "../rustydemon-gr2" }
 rustydemon-lib = { path = "../rustydemon-lib" }
 rustydemon-mdx = { path = "../rustydemon-mdx" }
@@ -196,6 +197,13 @@ bench = false
 [[bin]]
 name = "mpk_payload"
 path = "fuzz_targets/mpk_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gawb"
+path = "fuzz_targets/gawb.rs"
 test = false
 doc = false
 bench = false
