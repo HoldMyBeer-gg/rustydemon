@@ -28,6 +28,9 @@
 //! publish; they were checked here against models from a live install.
 //! Every offset and count is checked against the file before use.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -134,7 +137,19 @@ struct Chunk<'a> {
 struct File<'a> {
     data: &'a [u8],
     index: Vec<Entry>,
+    /// Bytes copied out so far. Chunks can be named again and again, by
+    /// every bone, batch or sequence, so the copies are counted against the
+    /// file's own size.
+    spent: std::cell::Cell<usize>,
 }
+
+/// How many times over its own size a file may be copied out. A real model
+/// copies each chunk a few times at most.
+const COPIES: usize = 16;
+/// Room every file gets whatever its size, for the smallest.
+const SPARE: usize = 1 << 20;
+/// The longest name kept. Real names are a few dozen characters.
+const MAX_NAME: usize = 1024;
 
 fn u16_at(b: &[u8], at: usize) -> Result<u16, String> {
     b.get(at..at + 2)
@@ -193,7 +208,11 @@ impl<'a> File<'a> {
                 version: u32::from_le_bytes([e[12], e[13], e[14], e[15]]),
             })
             .collect();
-        Ok(Self { data, index })
+        Ok(Self {
+            data,
+            index,
+            spent: std::cell::Cell::new(0),
+        })
     }
 
     /// The entries a reference points at, `size` bytes each.  `None` for
@@ -259,12 +278,28 @@ impl<'a> File<'a> {
     }
 
     /// Text a reference points at, up to its first zero byte.
+    /// Count `bytes` more copied out, and fail once the file has been
+    /// copied more times over than any real model is.
+    fn spend(&self, bytes: usize) -> Result<(), String> {
+        let spent = self.spent.get().saturating_add(bytes);
+        let budget = self.data.len().saturating_mul(COPIES).saturating_add(SPARE);
+        if spent > budget {
+            return Err(format!(
+                "the file asks for {spent} bytes of copies, more than {COPIES} times its size"
+            ));
+        }
+        self.spent.set(spent);
+        Ok(())
+    }
+
     fn text(&self, r: Ref) -> Result<String, String> {
         let Some(chunk) = self.chunk(r, "CHAR", 1)? else {
             return Ok(String::new());
         };
-        let end = chunk.bytes.iter().position(|&b| b == 0);
-        let bytes = &chunk.bytes[..end.unwrap_or(chunk.bytes.len())];
+        let bytes = &chunk.bytes[..chunk.bytes.len().min(MAX_NAME)];
+        let end = bytes.iter().position(|&b| b == 0);
+        let bytes = &bytes[..end.unwrap_or(bytes.len())];
+        self.spend(bytes.len())?;
         Ok(String::from_utf8_lossy(bytes).into_owned())
     }
 }
@@ -446,6 +481,7 @@ fn u32s(file: &File, r: Ref) -> Result<Vec<u32>, String> {
     let Some(chunk) = file.chunk(r, "U32_", 4)? else {
         return Ok(Vec::new());
     };
+    file.spend(chunk.bytes.len())?;
     Ok(chunk
         .bytes
         .as_chunks::<4>()
@@ -482,6 +518,7 @@ fn keys<const N: usize>(
     let (Some(times), Some(values)) = (times, values) else {
         return Ok(None);
     };
+    file.spend(times.bytes.len().saturating_add(values.bytes.len()))?;
     let mut out_times: Vec<f32> = Vec::new();
     let mut out_values: Vec<[f32; N]> = Vec::new();
     for (t, v) in times
@@ -723,6 +760,9 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
                 .checked_add(region.index_count)
                 .and_then(|end| faces.get(region.first_index * 2..end * 2))
                 .ok_or("a region's faces are past the end of the face list")?;
+            // Each batch copies its region's faces again: two bytes of file
+            // become four of index.
+            file.spend(corners.len().saturating_mul(2))?;
             let first_index = indices.len() as u32;
             for corner in corners.as_chunks::<2>().0 {
                 let corner = u16::from_le_bytes(*corner) as usize;

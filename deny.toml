@@ -1,0 +1,98 @@
+# cargo-deny: what the dependency tree may hold. CI runs `cargo deny check`.
+#
+# rustydemon is AGPL-3.0 with the Commons Clause. The clause is a further
+# restriction, so a dependency under the GPL, LGPL or AGPL cannot be linked
+# in: those licenses forbid adding one. Only licenses that put no terms on
+# the work as a whole are allowed below.
+
+[graph]
+# The systems a release is built for.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# Report an unmaintained crate anywhere in the tree, as the audit this
+# replaced did, not only one the workspace names itself.
+unmaintained = "all"
+# Advisories with no fix to move to, none of them a vulnerability.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; no release to move to" },
+    { id = "RUSTSEC-2025-0119", reason = "number_prefix is unmaintained; no release to move to" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant was merged into zbus 6.0; reached through zbus 5, which AccessKit and rfd use" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names was merged into zbus 6.0; reached through zbus 5" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive was merged into zbus 6.0; reached through zbus 5" },
+]
+
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    # Terms fall on the files under it, not on the program they are built into.
+    "MPL-2.0",
+    # The fonts egui carries.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+# The workspace's own crates. Their LICENSE is the AGPL text with the
+# Commons Clause above it, which reads as the AGPL.
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-blp2"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-cli"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-gr2"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-lib"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-mdx"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-messiah"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-mpk"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# A path dependency inside the workspace also carries a version, so this
+# only refuses a real `*`.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

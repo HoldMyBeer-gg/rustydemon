@@ -935,10 +935,17 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
                 .mesh
                 .batches
                 .iter()
-                .map(|b| UploadedBatch {
-                    start_index: b.start_index,
-                    index_count: b.index_count,
-                    blend: b.blend,
+                .map(|b| {
+                    // A batch naming indices the buffer does not have would
+                    // be a GPU validation error, and the app would stop. It
+                    // keeps its place, since materials go by position, and
+                    // draws nothing.
+                    let in_buffer = b.range_in(self.mesh.indices.len()).is_some();
+                    UploadedBatch {
+                        start_index: if in_buffer { b.start_index } else { 0 },
+                        index_count: if in_buffer { b.index_count } else { 0 },
+                        blend: b.blend,
+                    }
                 })
                 .collect();
 

@@ -10,6 +10,9 @@
 //! size, this plugin reads width/height/mip-count/mip0-offset directly
 //! from the header, so decode is essentially deterministic.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{ExportAction, PreviewOutput, PreviewPlugin};
@@ -73,6 +76,13 @@ fn parse_header(data: &[u8]) -> Option<DeHeader> {
         return None;
     }
     if mip0_size == 0 {
+        return None;
+    }
+    // Every format read takes at least 8 bytes per 4 x 4 block (BC1 and
+    // BC4). A mip with less is not this size, and each format tried makes
+    // a buffer of the whole image.
+    let smallest = (width.div_ceil(4) as usize) * (height.div_ceil(4) as usize) * 8;
+    if mip0_size < smallest {
         return None;
     }
 
@@ -335,5 +345,16 @@ mod tests {
         let (rgba, w, h, fmt) = decode_mip0(&red_bc1_texture(), "red_alb.texture").unwrap();
         assert_eq!((w, h, fmt), (4, 4, "BC1"));
         assert_eq!(&rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_mip_too_small_for_its_size_is_not_a_texture() {
+        // 16384 x 16384 with one 8-byte block: a 1 GiB buffer per format
+        // tried, for a 53-byte file.
+        let mut t = red_bc1_texture();
+        t[0x08..0x0C].copy_from_slice(&16384u32.to_le_bytes());
+        t[0x0C..0x10].copy_from_slice(&16384u32.to_le_bytes());
+        assert!(parse_header(&t).is_none());
+        assert!(parse_header(&red_bc1_texture()).is_some());
     }
 }

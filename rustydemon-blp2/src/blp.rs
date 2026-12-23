@@ -230,15 +230,15 @@ impl BlpFile {
     /// | [`BlpError::DataTooShort`] | Mipmap slice is too small for the declared dimensions |
     /// | [`BlpError::JpegDecode`] | JPEG data is invalid or corrupt |
     pub fn get_pixels(&self, mipmap_level: u32) -> Result<(Vec<u8>, u32, u32), BlpError> {
-        let count = self.mipmap_count();
-        if count == 0 {
-            return Err(BlpError::NoMipmaps);
-        }
+        let last = self
+            .mipmap_count()
+            .checked_sub(1)
+            .ok_or(BlpError::NoMipmaps)?;
 
-        let level = (mipmap_level as usize).min(count - 1);
-        let scale = 1u32 << level;
-        let w = (self.width / scale).max(1);
-        let h = (self.height / scale).max(1);
+        // At most 15, so the shifts below halve once per level.
+        let level = (mipmap_level as usize).min(last);
+        let w = (self.width >> level).max(1);
+        let h = (self.height >> level).max(1);
 
         // Reject before any allocation attempt: w * h * 4 must not overflow
         // and must not exceed our self-imposed ceiling.
@@ -252,6 +252,14 @@ impl BlpFile {
 
         let raw = self.mip_data(level)?;
         let pixels = self.decode(w, h, raw)?;
+        // Callers (egui above all) take the picture as exactly w x h: a mip
+        // that decodes to any other size is not this picture.
+        if pixels.len() != byte_count {
+            return Err(BlpError::WrongSize {
+                got: pixels.len(),
+                want: byte_count,
+            });
+        }
 
         Ok((pixels, w, h))
     }
@@ -261,8 +269,8 @@ impl BlpFile {
 
 impl BlpFile {
     fn mip_data(&self, level: usize) -> Result<&[u8], BlpError> {
-        let off = self.mip_offsets[level] as usize;
-        let size = self.mip_sizes[level] as usize;
+        let off = *self.mip_offsets.get(level).ok_or(BlpError::OutOfBounds)? as usize;
+        let size = *self.mip_sizes.get(level).ok_or(BlpError::OutOfBounds)? as usize;
         // checked_add prevents wrapping overflow before the slice bound check.
         let end = off.checked_add(size).ok_or(BlpError::OutOfBounds)?;
         self.data.get(off..end).ok_or(BlpError::OutOfBounds)
@@ -282,14 +290,7 @@ impl BlpFile {
     fn decode_jpeg(&self, data: &[u8]) -> Result<Vec<u8>, BlpError> {
         // BLP JPEG files share a single header across all mipmap levels.
         // Prepend it before handing the data to the decoder.
-        let combined: Vec<u8> = if self.jpeg_header.is_empty() {
-            data.to_vec()
-        } else {
-            let mut v = Vec::with_capacity(self.jpeg_header.len() + data.len());
-            v.extend_from_slice(&self.jpeg_header);
-            v.extend_from_slice(data);
-            v
-        };
+        let combined: Vec<u8> = [self.jpeg_header.as_slice(), data].concat();
 
         let img =
             image::load_from_memory(&combined).map_err(|e| BlpError::JpegDecode(e.to_string()))?;
@@ -304,9 +305,9 @@ impl BlpFile {
             .ok_or(BlpError::ImageTooLarge)?;
 
         // Data layout: [palette_index × n_pixels] [alpha_data]
-        if data.len() < n_pixels {
-            return Err(BlpError::DataTooShort);
-        }
+        let (indices, alpha) = data
+            .split_at_checked(n_pixels)
+            .ok_or(BlpError::DataTooShort)?;
 
         // Validate that the alpha region is also present before the pixel loop.
         if self.alpha_size != 0 {
@@ -324,14 +325,23 @@ impl BlpFile {
             }
         }
 
-        let mut out = vec![0u8; n_pixels * 4];
-        for i in 0..n_pixels {
+        let n_bytes = n_pixels.checked_mul(4).ok_or(BlpError::ImageTooLarge)?;
+        let mut out = vec![0u8; n_bytes];
+        for (i, (px, &entry)) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(indices)
+            .enumerate()
+        {
             // data[i] is a u8 (0–255) and palette has exactly 256 entries: always in bounds.
-            let c = self.palette[data[i] as usize];
-            out[i * 4] = c.r;
-            out[i * 4 + 1] = c.g;
-            out[i * 4 + 2] = c.b;
-            out[i * 4 + 3] = palette_alpha(data, i, n_pixels, self.alpha_size);
+            let c = self
+                .palette
+                .get(usize::from(entry))
+                .copied()
+                .unwrap_or_default();
+            let a = palette_alpha(alpha, i, self.alpha_size).ok_or(BlpError::DataTooShort)?;
+            *px = [c.r, c.g, c.b, a];
         }
 
         Ok(out)
@@ -354,10 +364,16 @@ impl BlpFile {
             DxtFlags::Dxt1
         };
 
-        // A mip cut short keeps the blocks it has, but one with no whole
-        // block has nothing to show and is not worth an image-sized buffer.
-        let block = if flag == DxtFlags::Dxt1 { 8 } else { 16 };
-        if w != 0 && h != 0 && data.len() < block {
+        // A mip holds one block per 4 x 4 pixels, partial ones included.
+        // One cut short keeps the blocks it has, as SereniaBLPLib does, but
+        // only while it holds an eighth of them: the image-sized buffer is
+        // then at most 64 times the bytes the file gave.
+        let block: usize = if flag == DxtFlags::Dxt1 { 8 } else { 16 };
+        let wanted = (w.div_ceil(4) as usize)
+            .checked_mul(h.div_ceil(4) as usize)
+            .and_then(|n| n.checked_mul(block))
+            .ok_or(BlpError::ImageTooLarge)?;
+        if wanted != 0 && (data.len() < block || data.len().saturating_mul(8) < wanted) {
             return Err(BlpError::DataTooShort);
         }
 
@@ -470,9 +486,8 @@ fn parse_header(mut cur: io::Cursor<Vec<u8>>) -> Result<BlpFile, BlpError> {
 
 /// Extracts the alpha value for pixel `index` from a palette mipmap data slice.
 ///
-/// Data layout: `[palette_index × n_pixels][alpha_data]`, where `alpha_start`
-/// equals `n_pixels`. The caller must verify that `data` is long enough before
-/// calling this function.
+/// Data layout: `[palette_index × n_pixels][alpha_data]`; `alpha` is the
+/// second part. Returns `None` when `alpha` is too short to hold the pixel.
 ///
 /// ## Packing formats
 ///
@@ -483,10 +498,10 @@ fn parse_header(mut cur: io::Cursor<Vec<u8>>) -> Result<BlpFile, BlpError> {
 ///   This matches the original SereniaBLPLib behaviour.
 /// * **8-bit**: one byte per pixel, direct value.
 /// * **Other**: treated as no alpha; returns `0xFF` (fully opaque).
-fn palette_alpha(data: &[u8], index: usize, alpha_start: usize, alpha_size: u8) -> u8 {
-    match alpha_size {
+fn palette_alpha(alpha: &[u8], index: usize, alpha_size: u8) -> Option<u8> {
+    Some(match alpha_size {
         1 => {
-            let byte = data[alpha_start + index / 8];
+            let byte = *alpha.get(index / 8)?;
             if byte & (0x01 << (index % 8)) != 0 {
                 0xFF
             } else {
@@ -494,16 +509,16 @@ fn palette_alpha(data: &[u8], index: usize, alpha_start: usize, alpha_size: u8) 
             }
         }
         4 => {
-            let byte = data[alpha_start + index / 2];
+            let byte = *alpha.get(index / 2)?;
             if index.is_multiple_of(2) {
                 (byte & 0x0F) << 4
             } else {
                 byte & 0xF0
             }
         }
-        8 => data[alpha_start + index],
+        8 => *alpha.get(index)?,
         _ => 0xFF,
-    }
+    })
 }
 
 // ── Channel swap ──────────────────────────────────────────────────────────────

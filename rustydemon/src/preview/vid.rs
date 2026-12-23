@@ -4,6 +4,9 @@
 //! strips the 128-byte header so the raw BK2 stream can be opened in
 //! RAD's free Bink Player (or a BK2-capable ffmpeg build).
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{ExportAction, PreviewOutput, PreviewPlugin};

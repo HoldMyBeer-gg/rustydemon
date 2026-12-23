@@ -306,3 +306,14 @@ fn an_eye_reaches_for_the_shared_eye_textures() {
     assert!(text.contains("could not be read"), "{text}");
     assert_eq!(out.mesh3d.unwrap().batches[0].material_id, u32::MAX);
 }
+
+/// A level's inline range is read from the file: one that runs past the
+/// resource is an error to report, never a panic.
+#[test]
+fn inline_data_past_the_end_of_the_resource_is_refused() {
+    let res = [0u8; 16];
+    assert_eq!(inline_bytes(&res, &(4..8)).map(|b| b.len()), Ok(4));
+    assert!(inline_bytes(&res, &(8..64)).is_err());
+    assert!(inline_bytes(&res, &(64..128)).is_err());
+    assert!(inline_bytes(&res, &(usize::MAX - 1..usize::MAX)).is_err());
+}

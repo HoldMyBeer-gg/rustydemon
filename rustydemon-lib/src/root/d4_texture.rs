@@ -33,6 +33,9 @@
 //! 30 : u8  dwMipMapLevelMax    (paylow stores mips 1..max)
 //! ```
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 
 use crate::error::CascError;

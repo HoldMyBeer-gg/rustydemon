@@ -16,7 +16,7 @@ fn mip(w: u16, h: u16, data: &[u8], packed: bool) -> Vec<u8> {
     m.extend_from_slice(&w.to_le_bytes());
     m.extend_from_slice(&h.to_le_bytes());
     m.extend_from_slice(&0u16.to_le_bytes());
-    m.extend_from_slice(&(w * 4).to_le_bytes());
+    m.extend_from_slice(&w.wrapping_mul(4).to_le_bytes());
     m.extend_from_slice(&(data.len() as u32).to_le_bytes());
     m.extend(payload);
     m
@@ -69,4 +69,21 @@ fn mip_with_a_wrong_size_is_rejected() {
     let mut m = mip(4, 4, &[0; 16], false);
     m[12] = 99;
     assert!(Texture::parse(&texture(0x19, &[m], 4, 4)).is_err());
+}
+
+#[test]
+fn a_bc7_mip_with_less_data_than_its_size_needs_is_rejected() {
+    // 65535 x 65535 would be 16 GiB of pixels from an empty mip.
+    let t = texture(
+        0x19,
+        &[mip(u16::MAX, u16::MAX, &[], false)],
+        u16::MAX,
+        u16::MAX,
+    );
+    assert!(Texture::parse(&t).is_err());
+    // 6 x 6 takes four 16-byte blocks.
+    let t = texture(0x19, &[mip(6, 6, &[0; 48], false)], 6, 6);
+    assert!(Texture::parse(&t).is_err());
+    let t = texture(0x19, &[mip(6, 6, &[0; 64], false)], 6, 6);
+    assert!(Texture::parse(&t).is_ok());
 }

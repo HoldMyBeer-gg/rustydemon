@@ -1,3 +1,6 @@
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::{
     collections::HashMap,
     fs,
@@ -38,6 +41,15 @@ pub struct LocalIndexHandler {
 }
 
 impl LocalIndexHandler {
+    /// A handler over one storage directory with nothing read yet.
+    pub(crate) fn empty(dir: &Path) -> Self {
+        LocalIndexHandler {
+            storages: vec![dir.to_path_buf()],
+            index: HashMap::new(),
+            archive_hashes: Vec::new(),
+        }
+    }
+
     /// Load a single storage directory.
     ///
     /// Convenience wrapper around [`load_multi`] for games that only have
@@ -145,6 +157,11 @@ impl LocalIndexHandler {
                 break;
             }
 
+            // The name comes from the CDN config and becomes a file name:
+            // only a hash may, so it cannot lead out of `indices_dir`.
+            if !crate::config::is_config_key(hash) {
+                continue;
+            }
             let path = indices_dir.join(format!("{hash}.index"));
             // Missing and malformed files are both skipped silently: not
             // every archive listed in the CDN config ships a local index,
@@ -248,8 +265,15 @@ impl LocalIndexHandler {
 
     fn parse_index(&mut self, path: &Path, storage_id: u8) -> Result<(), CascError> {
         let file = fs::File::open(path)?;
-        let mut r = BufReader::new(file);
+        self.parse_index_from(BufReader::new(file), storage_id)
+    }
 
+    /// Read one `.idx` file's entries from `r`.
+    pub(crate) fn parse_index_from<R: Read>(
+        &mut self,
+        mut r: R,
+        storage_id: u8,
+    ) -> Result<(), CascError> {
         // ── Header ────────────────────────────────────────────────────────
         let header_hash_size = read_u32_le(&mut r)? as usize;
         let _header_hash = read_u32_le(&mut r)?;
@@ -399,11 +423,7 @@ mod tests {
     }
 
     fn empty_handler(dir: &Path) -> LocalIndexHandler {
-        LocalIndexHandler {
-            storages: vec![dir.to_path_buf()],
-            index: HashMap::new(),
-            archive_hashes: Vec::new(),
-        }
+        LocalIndexHandler::empty(dir)
     }
 
     fn scratch_dir(name: &str) -> PathBuf {
@@ -412,6 +432,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_archive_name_that_leads_out_of_the_indices_folder_is_not_read() {
+        let dir = scratch_dir("escape");
+        let indices = dir.join("indices");
+        fs::create_dir_all(&indices).unwrap();
+        fs::write(dir.join("outside.index"), index_file(&[([0xAA; 16], 4, 0)])).unwrap();
+
+        let mut handler = empty_handler(&dir);
+        let archives = vec!["../outside".to_string()];
+        let added = handler
+            .merge_archive_indices(&indices, &archives, 0)
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(added, 0);
+        assert!(handler.cdn_archive_location(&Md5Hash([0xAA; 16])).is_none());
     }
 
     #[test]

@@ -13,10 +13,18 @@
 //! not read here.  Rotations are four signed shorts; 32767, 32767, 32767,
 //! -1 is the identity.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use super::m2_lite::{body_of, F_ANIMATIONS, F_BONES};
 
 const SEQUENCE_SIZE: usize = 64;
 const BONE_SIZE: usize = 88;
+/// How many times over the model's size its animations may come to. Real
+/// models make a small fraction of that.
+const COPIES: usize = 16;
+/// Room every model gets whatever its size.
+const SPARE: usize = 16 << 20;
 /// Translation, rotation and scale track headers inside a bone record,
 /// with the size of one value each.
 const TRACKS: [(usize, usize); 3] = [(0x10, 12), (0x24, 8), (0x38, 12)];
@@ -168,6 +176,19 @@ pub fn clips(data: &[u8], anim: &dyn Fn(u16, u16) -> Option<Vec<u8>>) -> Result<
     let seqs = sequences(data)?;
     let bones = array(body, F_BONES, BONE_SIZE).unwrap_or(&[]);
     let bone_count = bones.len() / BONE_SIZE;
+    // Every sequence keeps a set of keys per bone, and key arrays can be
+    // named again by every bone and sequence, so what is made is counted
+    // against the size of what was read.
+    let mut room = data.len().saturating_mul(COPIES).saturating_add(SPARE);
+    let spend = |room: &mut usize, bytes: usize| match room.checked_sub(bytes) {
+        Some(left) => {
+            *room = left;
+            Ok(())
+        }
+        None => Err(format!(
+            "the animations ask for more than {COPIES} times the size of what was read"
+        )),
+    };
     let mut out = Vec::new();
     for (si, seq) in seqs.iter().enumerate() {
         let file;
@@ -176,12 +197,18 @@ pub fn clips(data: &[u8], anim: &dyn Fn(u16, u16) -> Option<Vec<u8>>) -> Result<
         } else {
             match anim(seq.id, seq.variation) {
                 Some(f) => {
+                    // An .anim file's own keys are room for more.
+                    room = room.saturating_add(f.len().saturating_mul(COPIES));
                     file = f;
                     anim_blob(&file)
                 }
                 None => continue,
             }
         };
+        spend(
+            &mut room,
+            bone_count.saturating_mul(std::mem::size_of::<BoneKeys>()),
+        )?;
         let mut keys = vec![BoneKeys::default(); bone_count];
         for (bi, bone) in bones.as_chunks::<BONE_SIZE>().0.iter().enumerate() {
             for (k, (at, item)) in TRACKS.iter().enumerate() {
@@ -203,6 +230,7 @@ pub fn clips(data: &[u8], anim: &dyn Fn(u16, u16) -> Option<Vec<u8>>) -> Result<
                     continue;
                 };
                 let n = (t.len() / 4).min(v.len() / item);
+                spend(&mut room, n.saturating_mul(4 + 16))?;
                 let stamp = |i: usize| {
                     u32::from_le_bytes([t[i * 4], t[i * 4 + 1], t[i * 4 + 2], t[i * 4 + 3]])
                 };

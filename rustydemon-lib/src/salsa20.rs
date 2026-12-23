@@ -1,3 +1,6 @@
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// Salsa20 stream cipher (20 rounds).
 ///
 /// Ported from the reference C# implementation used by CASCLib.  Only

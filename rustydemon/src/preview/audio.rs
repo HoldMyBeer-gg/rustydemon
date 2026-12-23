@@ -4,6 +4,9 @@
 //! channels, bit depth, and approximate duration. Playback is in
 //! [`crate::audio`].
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use super::{PreviewOutput, PreviewPlugin};
 
 pub struct AudioPreview;

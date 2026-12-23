@@ -15,6 +15,9 @@
 //!   the absolute offset of the first formula text. Entries are contiguous:
 //!   [text (4-byte aligned)][12-byte bytecode (type_tag + value)]
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -202,12 +205,18 @@ fn format_number(v: f64) -> String {
 /// `sLevel` as level and constant products folded (0.35 * 100 → 35).
 /// `None` when the text can't be parsed, or the reading would only repeat it.
 fn plain_formula(text: &str, sf_values: &HashMap<u32, String>) -> Option<String> {
+    if text.len() > MAX_FORMULA_TEXT {
+        return None;
+    }
     let tokens = tokenize(text)?;
+    let nodes = std::cell::Cell::new(MAX_NODES);
     let mut p = Parser {
         tokens: &tokens,
         pos: 0,
         sf: sf_values,
         inlining: Vec::new(),
+        depth: 0,
+        nodes: &nodes,
     };
     let expr = p.sum()?;
     if p.pos != tokens.len() {
@@ -281,7 +290,18 @@ struct Parser<'a> {
     /// Scaling factors being inlined, outermost first, so one that refers
     /// to itself stops instead of looping.
     inlining: Vec<u32>,
+    /// Brackets and minus signs open around this point.
+    depth: usize,
+    /// Atoms the whole reading may still make, inlined ones included:
+    /// a factor named a hundred times at each level would otherwise
+    /// multiply at every level.
+    nodes: &'a std::cell::Cell<usize>,
 }
+
+/// How deep brackets and minus signs may nest.
+const MAX_NESTING: usize = 64;
+/// Atoms one formula's reading may make.
+const MAX_NODES: usize = 10_000;
 
 /// How deep scaling factors that are formulas get inlined.
 const MAX_INLINE: usize = 4;
@@ -338,13 +358,25 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> Option<Expr> {
         if self.eat('-') {
-            let inner = self.unary()?;
+            let inner = self.nested(Self::unary)?;
             return Some(Expr::Product(vec![(true, Expr::Num(-1.0)), (true, inner)]));
         }
         self.atom()
     }
 
+    /// Read one level further in, or `None` past [`MAX_NESTING`].
+    fn nested(&mut self, read: fn(&mut Self) -> Option<Expr>) -> Option<Expr> {
+        if self.depth >= MAX_NESTING {
+            return None;
+        }
+        self.depth += 1;
+        let e = read(self);
+        self.depth -= 1;
+        e
+    }
+
     fn atom(&mut self) -> Option<Expr> {
+        self.nodes.set(self.nodes.get().checked_sub(1)?);
         match self.peek()?.clone() {
             Tok::Num(n) => {
                 self.pos += 1;
@@ -352,7 +384,7 @@ impl Parser<'_> {
             }
             Tok::Sym('(') => {
                 self.pos += 1;
-                let e = self.sum()?;
+                let e = self.nested(Self::sum)?;
                 self.eat(')').then_some(e)
             }
             Tok::Ident(name) => {
@@ -361,7 +393,7 @@ impl Parser<'_> {
                     let mut args = Vec::new();
                     if !self.eat(')') {
                         loop {
-                            args.push(self.sum()?);
+                            args.push(self.nested(Self::sum)?);
                             if self.eat(')') {
                                 break;
                             }
@@ -407,6 +439,8 @@ impl Parser<'_> {
             pos: 0,
             sf: self.sf,
             inlining,
+            depth: self.depth,
+            nodes: self.nodes,
         };
         match inner.sum() {
             Some(e) if inner.pos == tokens.len() => e,
@@ -602,6 +636,10 @@ fn extract_sf_values(data: &[u8]) -> HashMap<u32, String> {
 const FORMULA_ARRAY_PTR: usize = 0x0BB8;
 const STRUCT_START: usize = 0x10;
 const FORMULA_ENTRY_SIZE: usize = 0x20;
+/// The longest formula text read. Real ones are a few hundred characters.
+const MAX_FORMULA_TEXT: usize = 4096;
+/// The most formulas one file is read for. Real ones have under 200.
+const MAX_FORMULAS: usize = 4096;
 
 /// Read the current client's script formula array. Each 0x20-byte entry
 /// holds the formula text's (offset, size) at +0x08 and its bytecode's
@@ -616,6 +654,9 @@ fn sf_values_from_formula_array(data: &[u8]) -> Option<HashMap<u32, String>> {
     }
     let start = STRUCT_START.checked_add(off)?;
     data.get(start..start.checked_add(size)?)?;
+    if size / FORMULA_ENTRY_SIZE > MAX_FORMULAS {
+        return None;
+    }
 
     let mut values = HashMap::new();
     for i in 0..size / FORMULA_ENTRY_SIZE {
@@ -625,6 +666,9 @@ fn sf_values_from_formula_array(data: &[u8]) -> Option<HashMap<u32, String>> {
         if text_len == 0 {
             values.insert(i as u32, String::new());
             continue;
+        }
+        if text_len > MAX_FORMULA_TEXT {
+            return None;
         }
         let text_start = STRUCT_START.checked_add(text_off)?;
         let bytes = data.get(text_start..text_start.checked_add(text_len)?)?;
@@ -844,13 +888,24 @@ fn extract_formulas(data: &[u8]) -> Vec<Formula> {
             continue;
         }
 
-        let null_pos = data[*offset..]
+        if formulas.len() >= MAX_FORMULAS {
+            break;
+        }
+        // The text runs to its NUL through line breaks and tabs (one D4
+        // power has "SF_2\r\nSF_2"). Any other byte ends it, and so does
+        // the cap: searching on for a NUL could take in the rest of the
+        // file, once for every run.
+        let window = &data[*offset..data.len().min(*offset + MAX_FORMULA_TEXT + 1)];
+        let len = window
             .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(s.len());
-        let full_str = String::from_utf8_lossy(&data[*offset..*offset + null_pos]).into_owned();
+            .position(|&b| !((32..127).contains(&b) || b"\r\n\t".contains(&b)))
+            .unwrap_or(window.len());
+        if len > MAX_FORMULA_TEXT {
+            continue;
+        }
+        let full_str = String::from_utf8_lossy(&data[*offset..*offset + len]).into_owned();
 
-        let formula_end = *offset + null_pos + 1;
+        let formula_end = *offset + len + 1;
         let aligned_end = (formula_end + 3) & !3;
 
         let values = parse_typed_values(data, aligned_end);
@@ -1097,5 +1152,76 @@ mod tests {
         let factors = s.find("Scaling Factors").expect(&s);
         assert!(plain < raw && raw < factors, "{s}");
         assert!(!s.contains("SF_2(2)"), "{s}");
+    }
+
+    #[test]
+    fn brackets_two_hundred_thousand_deep_are_not_read() {
+        let text = "(".repeat(200_000) + "SF_1";
+        assert_eq!(plain_of(&text, &[]), None);
+        let text = "-".repeat(200_000) + "SF_1";
+        assert_eq!(plain_of(&text, &[]), None);
+    }
+
+    #[test]
+    fn scaling_factors_that_fan_out_at_every_level_stop() {
+        let fan = |next: &str| vec![next; 100].join("+");
+        let sfs = [
+            (1, fan("SF_2")),
+            (2, fan("SF_3")),
+            (3, fan("SF_4")),
+            (4, fan("sLevel")),
+        ];
+        let sfs: Vec<(u32, &str)> = sfs.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let began = std::time::Instant::now();
+        let _ = plain_of(&fan("SF_1"), &sfs);
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_formula_ends_where_its_printable_run_ends() {
+        let mut data = b"SF_ \x01".repeat(200_000);
+        data.push(0);
+        let began = std::time::Instant::now();
+        let formulas = extract_formulas(&data);
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+        assert!(formulas.iter().all(|f| f.text.len() <= MAX_FORMULA_TEXT));
+    }
+
+    #[test]
+    fn formula_entries_that_all_name_one_large_text_are_refused() {
+        // 32,768 entries, each naming the same text of 64 KiB.
+        let entries = 32_768usize;
+        let table = 0x1000;
+        let text = table + entries * FORMULA_ENTRY_SIZE;
+        let mut data = vec![0u8; text + (64 << 10) + 1];
+        put_u32(&mut data, FORMULA_ARRAY_PTR, (table - STRUCT_START) as u32);
+        put_u32(
+            &mut data,
+            FORMULA_ARRAY_PTR + 4,
+            (entries * FORMULA_ENTRY_SIZE) as u32,
+        );
+        for i in 0..entries {
+            let e = table + i * FORMULA_ENTRY_SIZE;
+            put_u32(&mut data, e + 8, (text - STRUCT_START) as u32);
+            put_u32(&mut data, e + 12, (64 << 10) + 1);
+        }
+        data[text..text + (64 << 10)].fill(b'a');
+        assert!(sf_values_from_formula_array(&data).is_none());
+    }
+
+    /// SMP_Spawner_AddRandomDelay_WithCloak.pow holds "SF_2\r\nSF_2".
+    #[test]
+    fn a_formula_keeps_its_line_breaks() {
+        let mut data = vec![0u8; 8];
+        data.extend_from_slice(b"SF_2\r\nSF_2\0");
+        data.extend_from_slice(&[0; 16]);
+        let formulas = extract_formulas(&data);
+        assert_eq!(formulas[0].text, "SF_2\r\nSF_2");
+    }
+
+    #[test]
+    fn a_formula_at_the_very_end_of_the_file_is_kept() {
+        let formulas = extract_formulas(b"\0\0\0\0SF_1*2");
+        assert_eq!(formulas[0].text, "SF_1*2");
     }
 }

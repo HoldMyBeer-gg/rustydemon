@@ -13,6 +13,9 @@
 //! This takes the first choice of every option, which is what the creation
 //! screen shows before the player touches anything.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::collections::{HashMap, HashSet};
 
 use super::bodies::Body;
@@ -623,6 +626,9 @@ pub fn lookup(
         }))
 }
 
+/// The widest or tallest sheet painted.
+const MAX_SHEET_SIDE: usize = 8192;
+
 /// A decoded texture: RGBA bytes, width, height.
 pub type Image = (Vec<u8>, u32, u32);
 
@@ -630,6 +636,10 @@ pub type Image = (Vec<u8>, u32, u32);
 /// be had is left out.  `None` when nothing could be painted at all.
 pub fn compose(plan: &SheetPlan, fetch: &dyn Fn(u32) -> Option<Image>) -> Option<Image> {
     let (w, h) = (plan.width as usize, plan.height as usize);
+    // The size comes from a table. Real sheets are 1024 to 4096 a side.
+    if w > MAX_SHEET_SIDE || h > MAX_SHEET_SIDE {
+        return None;
+    }
     let mut sheet = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
     let mut painted = false;
     for paint in &plan.paints {
@@ -1065,5 +1075,14 @@ mod tests {
         // Claims 4x4 but holds one texel.
         let short = (vec![1, 2, 3, 255], 4, 4);
         assert_eq!(compose(&plan(vec![off]), &|_| Some(short.clone())), None);
+    }
+
+    #[test]
+    fn a_sheet_far_larger_than_any_real_one_is_not_painted() {
+        // 100,000 square is 40 GB of pixels; real sheets are at most 4096.
+        let mut huge = plan(vec![]);
+        huge.width = 100_000;
+        huge.height = 100_000;
+        assert_eq!(compose(&huge, &|_| None), None);
     }
 }

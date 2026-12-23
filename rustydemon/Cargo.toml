@@ -12,12 +12,12 @@ name = "rustydemon"
 path = "src/main.rs"
 
 [dependencies]
-rustydemon-lib  = { path = "../rustydemon-lib", features = ["cdn"] }
-rustydemon-blp2 = { path = "../rustydemon-blp2" }
-rustydemon-gr2  = { path = "../rustydemon-gr2" }
-rustydemon-mdx  = { version = "0.9.3", path = "../rustydemon-mdx" }
-rustydemon-messiah = { version = "0.9.3", path = "../rustydemon-messiah" }
-rustydemon-frostbite = { version = "0.9.3", path = "../rustydemon-frostbite" }
+rustydemon-lib  = { version = "0.10.1", path = "../rustydemon-lib", features = ["cdn"] }
+rustydemon-blp2 = { version = "0.10.1", path = "../rustydemon-blp2" }
+rustydemon-gr2  = { version = "0.10.1", path = "../rustydemon-gr2" }
+rustydemon-mdx  = { version = "0.10.1", path = "../rustydemon-mdx" }
+rustydemon-messiah = { version = "0.10.1", path = "../rustydemon-messiah" }
+rustydemon-frostbite = { version = "0.10.1", path = "../rustydemon-frostbite" }
 eframe = { version = "0.37", default-features = false, features = [
     "default_fonts",
     "wgpu",
@@ -60,7 +60,7 @@ texture2ddecoder = "0.1"
 # and a build without it compiles a stub that says playback is not
 # built in.
 [dev-dependencies]
-rustydemon-frostbite = { version = "0.9.3", path = "../rustydemon-frostbite", features = ["fixture"] }
+rustydemon-frostbite = { version = "0.10.1", path = "../rustydemon-frostbite", features = ["fixture"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 rodio = { version = "0.19", default-features = false, features = ["flac", "mp3", "vorbis", "wav"] }

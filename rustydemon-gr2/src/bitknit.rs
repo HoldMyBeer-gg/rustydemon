@@ -20,6 +20,7 @@
 //! Attribution: pybg3 `src/rans.h` © 2024 Mackenzie Straight, MIT.
 
 use crate::error::{GrannyError, Result};
+use std::cell::Cell;
 
 // ── Bitstream: sequence of little-endian u16 words ────────────────────────────
 
@@ -27,33 +28,40 @@ use crate::error::{GrannyError, Result};
 /// reading only (we never push back into the source stream during
 /// decode).
 struct WordStream<'a> {
-    data: &'a [u8],
-    pos: usize,
+    /// The bytes not read yet.
+    rest: &'a [u8],
 }
 
 impl<'a> WordStream<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self { rest: data }
     }
 
     fn is_at_end(&self) -> bool {
-        self.pos >= self.data.len()
+        self.rest.is_empty()
     }
 
     fn peek(&self) -> Result<u16> {
-        if self.pos + 2 > self.data.len() {
-            return Err(GrannyError::BitknitDecode("src truncated (peek)"));
-        }
-        Ok(u16::from_le_bytes([
-            self.data[self.pos],
-            self.data[self.pos + 1],
-        ]))
+        self.rest
+            .first_chunk::<2>()
+            .map(|word| u16::from_le_bytes(*word))
+            .ok_or(GrannyError::BitknitDecode("src truncated (peek)"))
     }
 
     fn pop(&mut self) -> Result<u16> {
-        let v = self.peek()?;
-        self.pos += 2;
-        Ok(v)
+        let (word, rest) = self
+            .rest
+            .split_first_chunk::<2>()
+            .ok_or(GrannyError::BitknitDecode("src truncated (peek)"))?;
+        self.rest = rest;
+        Ok(u16::from_le_bytes(*word))
+    }
+
+    /// The next `n` bytes as they are, if that many are left.
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (bytes, rest) = self.rest.split_at_checked(n)?;
+        self.rest = rest;
+        Some(bytes)
     }
 }
 
@@ -74,10 +82,13 @@ const ADAPT_INTERVAL: u32 = 1024;
 /// Common interface all three vocab-specific tables implement.  The
 /// rANS state uses this in `pop_cdf` without caring about the vocab.
 trait CdfTable {
-    fn frequency(&self, sym: u32) -> u32;
-    fn sum_below(&self, sym: u32) -> u32;
-    fn find_symbol(&self, code: u32) -> u32;
+    /// The symbol whose range holds `code`, with the sum below it and
+    /// its frequency.
+    fn find_symbol(&self, code: u32) -> Option<(u32, u32, u32)>;
 }
+
+/// A table was asked about a symbol it does not have.
+const BAD_SYMBOL: GrannyError = GrannyError::BitknitDecode("symbol outside its table");
 
 macro_rules! define_table {
     ($name:ident, $vocab:expr, $min_prob:expr) => {
@@ -100,6 +111,10 @@ macro_rules! define_table {
                 - Self::VOCAB
                 - (Self::FREQ_INCR as usize) * ADAPT_INTERVAL as usize)
                 as u16;
+            // What the equiprobable symbols share, and where the
+            // min-prob ones start counting from.
+            const EQUI_SPAN: usize = TOTAL_SUM as usize - Self::MIN_PROB;
+            const TAIL_BASE: usize = TOTAL_SUM as usize - Self::VOCAB;
 
             fn new() -> Self {
                 let mut t = Self {
@@ -111,38 +126,40 @@ macro_rules! define_table {
                 // Equiprobable over first (vocab - min_prob) symbols,
                 // min-prob over the rest.  Matches the spec's
                 // Initialize Adaptive Model algorithm.
-                for i in 0..Self::EQUI {
-                    t.sums[i] = ((TOTAL_SUM as usize - Self::MIN_PROB) * i / Self::EQUI) as u16;
-                }
-                for i in Self::EQUI..=Self::VOCAB {
-                    t.sums[i] = (TOTAL_SUM as usize - Self::VOCAB + i) as u16;
+                // `i` is at most the vocab, so neither sum can overflow.
+                for (i, sum) in t.sums.iter_mut().enumerate() {
+                    *sum = if i < Self::EQUI {
+                        (Self::EQUI_SPAN.saturating_mul(i) / Self::EQUI) as u16
+                    } else {
+                        Self::TAIL_BASE.saturating_add(i) as u16
+                    };
                 }
                 t.finish_update();
                 t
             }
 
             fn finish_update(&mut self) {
-                let mut code: u32 = 0;
-                let mut sym: usize = 0;
-                let mut next = self.sums[1] as u32;
-                while code < (1u32 << FREQUENCY_BITS) {
-                    if code < next {
-                        self.lookup[(code >> LOOKUP_SHIFT) as usize] = sym as u16;
-                        code += 1u32 << LOOKUP_SHIFT;
-                    } else {
-                        sym += 1;
-                        next = self.sums[sym + 1] as u32;
+                // Upper bounds of symbols 0, 1, 2 and so on.  The last
+                // is always the total, which no code reaches.
+                let mut uppers = self.sums.iter().skip(1).map(|&s| s as u32);
+                let mut next = uppers.next().unwrap_or(TOTAL_SUM);
+                let mut sym: u16 = 0;
+                for (slot, entry) in self.lookup.iter_mut().enumerate() {
+                    let code = (slot as u32) << LOOKUP_SHIFT;
+                    while code >= next {
+                        sym = sym.wrapping_add(1);
+                        next = uppers.next().unwrap_or(TOTAL_SUM);
                     }
+                    *entry = sym;
                 }
             }
 
-            fn observe(&mut self, sym: u32) {
-                self.freq_acc[sym as usize] =
-                    self.freq_acc[sym as usize].wrapping_add(Self::FREQ_INCR);
-                self.adapt_counter = (self.adapt_counter + 1) % ADAPT_INTERVAL;
+            fn observe(&mut self, sym: u32) -> Result<()> {
+                let seen = self.freq_acc.get_mut(sym as usize).ok_or(BAD_SYMBOL)?;
+                *seen = seen.wrapping_add(Self::FREQ_INCR);
+                self.adapt_counter = self.adapt_counter.wrapping_add(1) % ADAPT_INTERVAL;
                 if self.adapt_counter == 0 {
-                    self.freq_acc[sym as usize] =
-                        self.freq_acc[sym as usize].wrapping_add(Self::LAST_FREQ_INCR);
+                    *seen = seen.wrapping_add(Self::LAST_FREQ_INCR);
                     // Running sum in u32 to avoid u16 wrap.
                     // Match C u32 semantics exactly: the divide-by-2 of
                     // a negative difference must round the way unsigned
@@ -152,35 +169,34 @@ macro_rules! define_table {
                     // drifting the probability model out of sync with
                     // the encoder.
                     let mut sum: u32 = 0;
-                    for i in 1..=Self::VOCAB {
-                        sum = sum.wrapping_add(self.freq_acc[i - 1] as u32);
-                        let old = self.sums[i] as u32;
+                    let above = self.sums.iter_mut().skip(1);
+                    for (acc, cum) in self.freq_acc.iter_mut().zip(above) {
+                        sum = sum.wrapping_add(*acc as u32);
+                        let old = *cum as u32;
                         let diff = sum.wrapping_sub(old);
                         let delta = diff >> 1;
-                        self.sums[i] = old.wrapping_add(delta) as u16;
-                        self.freq_acc[i - 1] = 1;
+                        *cum = old.wrapping_add(delta) as u16;
+                        *acc = 1;
                     }
                     self.finish_update();
                 }
+                Ok(())
             }
         }
 
         impl CdfTable for $name {
             #[inline]
-            fn frequency(&self, sym: u32) -> u32 {
-                (self.sums[sym as usize + 1] - self.sums[sym as usize]) as u32
-            }
-            #[inline]
-            fn sum_below(&self, sym: u32) -> u32 {
-                self.sums[sym as usize] as u32
-            }
-            #[inline]
-            fn find_symbol(&self, code: u32) -> u32 {
-                let mut sym = self.lookup[(code >> LOOKUP_SHIFT) as usize] as u32;
-                while code >= self.sums[sym as usize + 1] as u32 {
-                    sym += 1;
+            fn find_symbol(&self, code: u32) -> Option<(u32, u32, u32)> {
+                let first = *self.lookup.get((code >> LOOKUP_SHIFT) as usize)?;
+                let (&low, uppers) = self.sums.get(first as usize..)?.split_first()?;
+                let mut low = low;
+                for (sym, &high) in (first as u32..).zip(uppers) {
+                    if code < high as u32 {
+                        return Some((sym, low as u32, high.wrapping_sub(low) as u32));
+                    }
+                    low = high;
                 }
-                sym
+                None
             }
         }
     };
@@ -218,7 +234,7 @@ impl RansState {
 
     #[inline]
     fn pop_bits(&mut self, src: &mut WordStream<'_>, nbits: u32) -> Result<u32> {
-        let sym = self.bits & ((1u32 << nbits) - 1);
+        let sym = self.bits & (1u32 << nbits).wrapping_sub(1);
         self.bits >>= nbits;
         self.maybe_refill(src)?;
         Ok(sym)
@@ -227,9 +243,7 @@ impl RansState {
     #[inline]
     fn pop_cdf<T: CdfTable>(&mut self, src: &mut WordStream<'_>, table: &T) -> Result<u32> {
         let code = self.bits & ((1u32 << FREQUENCY_BITS) - 1);
-        let sym = table.find_symbol(code);
-        let freq = table.frequency(sym);
-        let sum_below = table.sum_below(sym);
+        let (sym, sum_below, freq) = table.find_symbol(code).ok_or(BAD_SYMBOL)?;
         // Use wrapping arithmetic to match the C reference's u32
         // behaviour at the corner of the valid state range where
         // (bits >> 15) * freq can touch 2^32.
@@ -266,26 +280,31 @@ impl LruOffsetCache {
 
     /// Cache hit at position `index` (0..8).  Returns the entry and
     /// rotates the order so that position 0 now points to the hit.
-    fn hit(&mut self, index: u32) -> u32 {
-        let slot = (self.entry_order >> (index * 4)) & 0xF;
+    /// `None` if the order names a slot the cache does not have.
+    fn hit(&mut self, index: u32) -> Option<u32> {
+        let shift = index.wrapping_mul(4);
+        let slot = (self.entry_order >> shift) & 0xF;
         // `16 << (index*4)` overflows u32 for index=7 (16 << 28 =
         // 0x100000000).  Compute in u64 then cast: on u32 it wraps
         // to 0 so the -1 underflow gives 0xFFFFFFFF, which is the
         // rotate-all mask and happens to be correct for index=7.
-        let rotate_mask = (((16u64) << (index * 4)).wrapping_sub(1)) as u32;
+        let rotate_mask = (((16u64) << shift).wrapping_sub(1)) as u32;
         let rotated_order = ((self.entry_order << 4) | slot) & rotate_mask;
         self.entry_order = (self.entry_order & !rotate_mask) | rotated_order;
-        self.entries[slot as usize]
+        self.entries.get(slot as usize).copied()
     }
 
     /// Cache miss: replace the "least recently used" slot (position 7
     /// in the LRU order, which stores whatever was in position 6
     /// immediately before).  Matches pybg3 exactly.
-    fn insert(&mut self, value: u32) {
+    /// `None` if the order names a slot the cache does not have.
+    fn insert(&mut self, value: u32) -> Option<()> {
         let slot7 = (self.entry_order >> 28) as usize;
         let slot6 = ((self.entry_order >> 24) & 0xF) as usize;
-        self.entries[slot7] = self.entries[slot6];
-        self.entries[slot6] = value;
+        let moved = *self.entries.get(slot6)?;
+        *self.entries.get_mut(slot7)? = moved;
+        *self.entries.get_mut(slot6)? = value;
+        Some(())
     }
 }
 
@@ -299,6 +318,18 @@ pub fn decode_sector(src: &[u8], dst_len: usize) -> Result<Vec<u8>> {
     let mut state = DecoderState::new();
     state.decode(src, &mut dst)?;
     Ok(dst)
+}
+
+/// A write would land outside the output buffer.
+const PAST_DST: GrannyError = GrannyError::BitknitDecode("write past the end of dst");
+/// The offset cache's order names a slot it does not have.
+const BAD_CACHE: GrannyError = GrannyError::BitknitDecode("offset cache order corrupt");
+
+/// The model for the output position `dst_pos`: one per position mod 4.
+fn model_at<T>(models: &mut [T; 4], dst_pos: usize) -> Result<&mut T> {
+    models
+        .get_mut(dst_pos & 3)
+        .ok_or(GrannyError::BitknitDecode("no model for this position"))
 }
 
 struct DecoderState {
@@ -360,25 +391,19 @@ impl DecoderState {
     ) -> Result<()> {
         let dst_len = dst.len();
         // Quantum ends at the next 64K boundary, or end-of-buffer.
-        let boundary = (*dst_pos & !0xFFFF) + 0x10000;
+        let boundary = (*dst_pos & !0xFFFF).saturating_add(0x10000);
         let quantum_end = boundary.min(dst_len);
 
         // Raw-quantum shortcut: a zero word at the start means copy
         // the rest of the quantum uncompressed from src.
         if src.peek()? == 0 {
             src.pop()?;
-            let to_copy = quantum_end - *dst_pos;
-            // Source words remaining × 2.
-            let src_remaining = src.data.len().saturating_sub(src.pos);
-            if to_copy > src_remaining {
-                return Err(GrannyError::BitknitDecode(
-                    "raw quantum longer than remaining src",
-                ));
-            }
-            dst[*dst_pos..*dst_pos + to_copy]
-                .copy_from_slice(&src.data[src.pos..src.pos + to_copy]);
-            *dst_pos += to_copy;
-            src.pos += to_copy;
+            let to_fill = dst.get_mut(*dst_pos..quantum_end).ok_or(PAST_DST)?;
+            let raw = src.take(to_fill.len()).ok_or(GrannyError::BitknitDecode(
+                "raw quantum longer than remaining src",
+            ))?;
+            to_fill.copy_from_slice(raw);
+            *dst_pos = quantum_end;
             return Ok(());
         }
 
@@ -388,29 +413,24 @@ impl DecoderState {
         // straight from the rANS state. No delta encoding applied.
         if *dst_pos == 0 {
             let b = Self::pop_bits(&mut s1, &mut s2, src, 8)?;
-            dst[*dst_pos] = b as u8;
-            *dst_pos += 1;
+            *dst.first_mut().ok_or(PAST_DST)? = b as u8;
+            *dst_pos = 1;
         }
 
         while *dst_pos < quantum_end {
-            let model_index = *dst_pos & 3;
-            let command = Self::pop_model(
-                &mut s1,
-                &mut s2,
-                src,
-                &mut self.command_word_models[model_index],
-            )?;
+            let model = model_at(&mut self.command_word_models, *dst_pos)?;
+            let command = Self::pop_model(&mut s1, &mut s2, src, model)?;
             if command >= 256 {
                 self.decode_copy(&mut s1, &mut s2, src, dst, dst_pos, command)?;
             } else {
-                let back = (*dst_pos).wrapping_sub(self.delta_offset);
-                let back_byte = if self.delta_offset > *dst_pos {
-                    0
-                } else {
-                    dst[back]
-                };
-                dst[*dst_pos] = (command as u8).wrapping_add(back_byte);
-                *dst_pos += 1;
+                // Zero when the delta offset reaches back past the start.
+                let back_byte = (*dst_pos)
+                    .checked_sub(self.delta_offset)
+                    .and_then(|back| dst.get(back))
+                    .map_or(0, |&b| b);
+                *dst.get_mut(*dst_pos).ok_or(PAST_DST)? = (command as u8).wrapping_add(back_byte);
+                // Below the buffer's length, so there is room for one more.
+                *dst_pos = dst_pos.saturating_add(1);
             }
         }
 
@@ -433,22 +453,21 @@ impl DecoderState {
         dst_pos: &mut usize,
         command: u32,
     ) -> Result<()> {
-        let model_index = *dst_pos & 3;
         // Copy length: short-form for commands 256..=287, extended
         // variable-width bit extraction for 288..=299.
         let copy_length = if command < 288 {
-            command - 254
+            command.wrapping_sub(254)
         } else {
-            let nb = command - 287;
+            let nb = command.wrapping_sub(287);
             let extra = Self::pop_bits(s1, s2, src, nb)?;
-            (1u32 << nb) + extra + 32
+            (1u32 << nb).wrapping_add(extra).wrapping_add(32)
         } as usize;
 
-        let cache_ref =
-            Self::pop_model(s1, s2, src, &mut self.cache_reference_models[model_index])?;
+        let model = model_at(&mut self.cache_reference_models, *dst_pos)?;
+        let cache_ref = Self::pop_model(s1, s2, src, model)?;
 
         let copy_offset = if cache_ref < 8 {
-            self.offset_cache.hit(cache_ref) as usize
+            self.offset_cache.hit(cache_ref).ok_or(BAD_CACHE)? as usize
         } else {
             let copy_offset_length = Self::pop_model(s1, s2, src, &mut self.copy_offset_model)?;
             let mut copy_offset_bits = Self::pop_bits(s1, s2, src, copy_offset_length & 0xF)?;
@@ -460,23 +479,27 @@ impl DecoderState {
             let off = (32u32 << copy_offset_length)
                 .wrapping_add(copy_offset_bits << 5)
                 .wrapping_sub(32)
-                .wrapping_add(cache_ref - 7);
-            self.offset_cache.insert(off);
+                .wrapping_add(cache_ref.wrapping_sub(7));
+            self.offset_cache.insert(off).ok_or(BAD_CACHE)?;
             off as usize
         };
 
-        if copy_offset == 0 || copy_offset > *dst_pos {
-            return Err(GrannyError::BitknitDecode("invalid copy offset"));
-        }
-        if copy_length > dst.len() - *dst_pos {
-            return Err(GrannyError::BitknitDecode("invalid copy length"));
-        }
+        // From the first byte read to the last byte written.
+        let start = (*dst_pos)
+            .checked_sub(copy_offset)
+            .filter(|_| copy_offset != 0)
+            .ok_or(GrannyError::BitknitDecode("invalid copy offset"))?;
+        const BAD_LENGTH: GrannyError = GrannyError::BitknitDecode("invalid copy length");
+        let end = (*dst_pos).checked_add(copy_length).ok_or(BAD_LENGTH)?;
+        let window = dst.get_mut(start..end).ok_or(BAD_LENGTH)?;
         self.delta_offset = copy_offset;
         // Byte-forward copy so dist < len gives the LZ run-fill pattern.
-        for i in 0..copy_length {
-            dst[*dst_pos + i] = dst[*dst_pos + i - copy_offset];
+        // Cells let a byte be read after the copy has written it.
+        let bytes = Cell::from_mut(window).as_slice_of_cells();
+        for (to, from) in bytes.iter().skip(copy_offset).zip(bytes) {
+            to.set(from.get());
         }
-        *dst_pos += copy_length;
+        *dst_pos = end;
         Ok(())
     }
 
@@ -492,8 +515,9 @@ impl DecoderState {
         // bit at position (16 + split).
         let low = src.pop()? as u32;
         let mut s2_bits = (merged.bits << 16) | low;
-        let guard = 1u32 << (16 + split);
-        s2_bits &= guard - 1;
+        // `split` is four bits, so the guard is bit 16 to 31.
+        let guard = 1u32 << split.wrapping_add(16);
+        s2_bits &= guard.wrapping_sub(1);
         s2_bits |= guard;
         let s2 = RansState::new_with(s2_bits);
         Ok((s1, s2))
@@ -522,7 +546,7 @@ impl DecoderState {
         model: &mut T,
     ) -> Result<u32> {
         let result = s1.pop_cdf(src, model)?;
-        model.observe(result);
+        model.observe(result)?;
         std::mem::swap(s1, s2);
         Ok(result)
     }
@@ -532,21 +556,21 @@ impl DecoderState {
 // it polymorphically without caring which table type.  We implement
 // it on the three concrete tables via the macro below.
 trait Observable {
-    fn observe(&mut self, sym: u32);
+    fn observe(&mut self, sym: u32) -> Result<()>;
 }
 
 impl Observable for CommandWordTable {
-    fn observe(&mut self, sym: u32) {
+    fn observe(&mut self, sym: u32) -> Result<()> {
         self.observe(sym)
     }
 }
 impl Observable for CacheRefTable {
-    fn observe(&mut self, sym: u32) {
+    fn observe(&mut self, sym: u32) -> Result<()> {
         self.observe(sym)
     }
 }
 impl Observable for CopyOffsetTable {
-    fn observe(&mut self, sym: u32) {
+    fn observe(&mut self, sym: u32) -> Result<()> {
         self.observe(sym)
     }
 }

@@ -11,6 +11,9 @@
 //! The current PreviewPlugin interface only hands us one file's bytes,
 //! so a full render will need a sibling-fetch hook added to the trait.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -31,6 +34,24 @@ struct GroupMeshParts {
 /// into the renderer's mesh format. Returns `None` if the group has no
 /// geometry. UVs are pulled from MOTV; if the count doesn't match
 /// vertices we pad/truncate to keep the buffers parallel.
+/// The most groups one WMO is read with. The largest real ones have a few
+/// hundred; each is a read from the archive.
+const MAX_GROUPS: u32 = 4096;
+/// Group files missing one after another before the rest are given up.
+const MAX_MISSES_IN_A_ROW: u32 = 32;
+/// Indices past which no more groups are added, well inside a `u32`.
+const MAX_COMBINED_INDICES: usize = 64 << 20;
+
+/// How many groups to read: one per listed file id when there are any,
+/// else the root's count, never more than [`MAX_GROUPS`].
+fn groups_to_read(n_groups: u32, listed: usize) -> u32 {
+    if listed > 0 {
+        u32::try_from(listed).unwrap_or(u32::MAX).min(MAX_GROUPS)
+    } else {
+        n_groups.min(MAX_GROUPS)
+    }
+}
+
 fn group_to_mesh_parts(group: &ParsedGroup) -> Option<GroupMeshParts> {
     let positions: Vec<[f32; 3]> = group
         .vertex_positions
@@ -225,13 +246,18 @@ impl PreviewPlugin for Model3dPreview {
                 let mut failed_groups: u32 = 0;
 
                 let use_fdid = !root.group_file_ids.is_empty();
-                let group_count = if use_fdid {
-                    root.group_file_ids.len() as u32
-                } else {
-                    root.n_groups
-                };
+                let group_count = groups_to_read(root.n_groups, root.group_file_ids.len());
+                let mut misses_in_a_row = 0;
 
                 for i in 0..group_count {
+                    // Names are guessed from the count; past the last real
+                    // group every guess misses.
+                    if !use_fdid && misses_in_a_row >= MAX_MISSES_IN_A_ROW {
+                        break;
+                    }
+                    if combined_indices.len() > MAX_COMBINED_INDICES {
+                        break;
+                    }
                     let bytes_opt: Option<Vec<u8>> = if use_fdid {
                         let fdid = root.group_file_ids[i as usize];
                         (siblings.by_fdid)(fdid)
@@ -243,8 +269,10 @@ impl PreviewPlugin for Model3dPreview {
                     };
                     let Some(bytes) = bytes_opt else {
                         failed_groups += 1;
+                        misses_in_a_row += 1;
                         continue;
                     };
+                    misses_in_a_row = 0;
                     let mut greader = Cursor::new(bytes.as_slice());
                     let parsed = match parse_wmo(&mut greader) {
                         Ok(ParsedWmo::Group(g)) => g,
@@ -376,5 +404,18 @@ impl PreviewPlugin for Model3dPreview {
         }
 
         out
+    }
+}
+
+#[cfg(test)]
+mod group_count_tests {
+    use super::*;
+
+    #[test]
+    fn a_root_naming_four_billion_groups_is_read_for_a_few_thousand_at_most() {
+        assert_eq!(groups_to_read(u32::MAX, 0), MAX_GROUPS);
+        assert_eq!(groups_to_read(12, 0), 12);
+        assert_eq!(groups_to_read(u32::MAX, 30), 30);
+        assert_eq!(groups_to_read(0, 1 << 20), MAX_GROUPS);
     }
 }

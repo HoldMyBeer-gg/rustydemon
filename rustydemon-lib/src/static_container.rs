@@ -29,6 +29,9 @@
 //! Layout 1 (offsetBits = 0) describes a whole loose file: child content
 //! stored as `{chunk}/{archive}-child.dat` or `-payload.dat`.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::{
     fs,
     io::{BufReader, Read, Seek, SeekFrom},
@@ -340,7 +343,7 @@ impl StaticContainer {
 
 /// Decode a loose-file blob using the same format autodetection as
 /// [`StaticContainer::open_by_ekey`].
-fn decode_blob(buf: &[u8], ekey: &Md5Hash) -> Result<Vec<u8>, CascError> {
+pub(crate) fn decode_blob(buf: &[u8], ekey: &Md5Hash) -> Result<Vec<u8>, CascError> {
     decode_blob_within(buf, ekey, blte::MAX_BLTE_BYTES)
 }
 

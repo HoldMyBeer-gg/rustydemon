@@ -149,7 +149,8 @@ pub struct CascExplorerApp {
     /// first time the File menu opens.  It walks the disk, so it runs once
     /// and off the UI thread.
     pub installs: Option<crate::installs::Search>,
-    /// Internal product UID (e.g. "fenris", "wow").  Editable in Tools menu.
+    /// Internal product UID (e.g. "fenris", "wow").  Found when a game opens;
+    /// the Tools menu offers a choice when an install holds several.
     pub product: String,
     /// Products detected from the last directory's .build.info.
     pub detected_products: Vec<String>,

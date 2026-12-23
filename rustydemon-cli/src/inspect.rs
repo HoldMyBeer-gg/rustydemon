@@ -11,6 +11,9 @@
 //! - `.blp` / BLP texture (`rustydemon-blp2`)
 //! - `.texture` / D2R `<DE(` container
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 #[path = "../../rustydemon/src/preview/m2_lite.rs"]
 mod m2_lite;
 use m2_lite::M2Lite;
@@ -326,7 +329,10 @@ fn inspect_m2(
         match casc.open_file_by_fdid(skin_fdid) {
             Ok(skin_bytes) => {
                 let mut skin_reader = Cursor::new(skin_bytes.as_slice());
-                match Skin::wow_read(&mut skin_reader, SkinVersion::V3) {
+                let checked = rustydemon_lib::bounds::skin_lists_fit(&skin_bytes);
+                match checked.and_then(|()| {
+                    Skin::wow_read(&mut skin_reader, SkinVersion::V3).map_err(|e| e.to_string())
+                }) {
                     Ok(skin) => {
                         println!(
                             "\nSKIN 0 (FDID {skin_fdid}): {} submeshes, {} texture_units, {} indices, {} triangles",

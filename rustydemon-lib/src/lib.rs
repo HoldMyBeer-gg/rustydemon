@@ -57,11 +57,20 @@
 //! only those in the currently selected folder.  Use [`SearchQuery`] to filter
 //! by filename substring, hash prefix, content key, locale, or content flags.
 
+// Every number here comes from a file: no index or sum goes unchecked.
+// A module that opens with an allow for these two is not converted yet.
+// Next, smallest first: the modules outside root, then root::d3,
+// root::wow and root::tvfs, and root::mndx last.
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
 // ── Public modules ─────────────────────────────────────────────────────────────
 
 pub mod archive_index;
 pub mod blte;
-mod bounds;
+pub mod bounds;
 #[cfg(feature = "cdn")]
 pub mod cdn;
 pub mod config;
@@ -69,6 +78,8 @@ pub mod encoding;
 pub mod entry;
 pub mod error;
 pub mod export_path;
+#[doc(hidden)]
+pub mod fuzz;
 pub mod game;
 pub mod handler;
 pub mod jenkins96;

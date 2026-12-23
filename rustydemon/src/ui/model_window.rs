@@ -18,8 +18,6 @@ use crate::ui::theme::rd;
 pub const TITLE: &str = "Rusty Demon - Model";
 /// In the View menu, with World of Warcraft open.
 pub const MENU: &str = "Character Viewer";
-/// In the View menu of any other game, which has no characters to dress.
-pub const MENU_PLAIN: &str = "Model Window";
 /// On the button that opens the window.
 pub const OPEN: &str = "Open in window";
 /// In the preview pane, where the model would be.
@@ -28,6 +26,8 @@ pub const MOVED: &str = "Shown in the model window.";
 pub const NOTHING: &str = "Type a race above, or select a model in the main window.";
 /// The same, for a game with no races to type.
 pub const NO_MODEL: &str = "Select a model in the main window.";
+/// On the button that closes the window.
+pub const CLOSE: &str = "Close";
 /// The name of the character search box.
 pub const BODY_SEARCH: &str = "Character";
 /// The name of the set search box.
@@ -161,6 +161,8 @@ struct Asked {
     /// The body file to show.
     open: Option<u32>,
     dress: Option<Dress>,
+    /// Close was pressed, or Escape.
+    close: bool,
 }
 
 /// The armour row's state for one frame.
@@ -183,6 +185,15 @@ fn body(
     let frame = egui::Frame::central_panel(ui.style()).fill(rd::BG_APP);
     frame
         .show(ui, |ui| {
+            // Under gamescope there is no title bar to close it from.
+            let mut close =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            // In a row of its own: laid out alone it takes the whole height.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.button(CLOSE).clicked();
+                });
+            });
             let (open, row) = match wow {
                 Some((who, row)) => (character(ui, who), Some(row)),
                 None => (None, None),
@@ -203,7 +214,7 @@ fn body(
                     None
                 }
             };
-            Asked { open, dress }
+            Asked { open, dress, close }
         })
         .inner
 }
@@ -211,11 +222,32 @@ fn body(
 /// How many sets the search box offers at once.
 const SUGGESTIONS: usize = 8;
 
-/// Whether the open game is the one with races and armour sets.
+/// The window, which fills the screen under gamescope like the main one.
+pub(crate) fn builder(fullscreen: bool) -> egui::ViewportBuilder {
+    let builder = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([900.0, 900.0]);
+    if fullscreen {
+        builder.with_fullscreen(true)
+    } else {
+        builder
+    }
+}
+
+/// Whether a World of Warcraft install is open and done loading: the
+/// character viewer is WoW's.
 pub fn is_wow(app: &CascExplorerApp) -> bool {
-    app.handler
-        .as_ref()
-        .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft)
+    !app.loading
+        && app
+            .handler
+            .as_ref()
+            .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft)
+}
+
+/// Whether the window may stay open.  Outside World of Warcraft it is only
+/// a bigger view of the selected model, so it needs one.
+fn may_stay_open(wow: bool, has_model: bool) -> bool {
+    wow || has_model
 }
 
 /// Draw the window, if it is open.  Closing it clears the flag.
@@ -228,6 +260,11 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
         .as_ref()
         .and_then(|s| s.preview.as_ref())
         .and_then(mesh_of);
+    let wow = is_wow(app);
+    if !may_stay_open(wow, mesh.is_some()) {
+        app.model_window_open = false;
+        return;
+    }
     // The set list is read only once something is typed: other games
     // have none, and it costs a moment the first time.
     let mut suggestions = Vec::new();
@@ -275,9 +312,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
     let mut typed = std::mem::take(&mut app.set_query);
     let wearing = app.worn_name.clone();
 
-    let builder = egui::ViewportBuilder::default()
-        .with_title(TITLE)
-        .with_inner_size([900.0, 900.0]);
+    let builder = builder(crate::gamescope::here());
     let id = egui::ViewportId::from_hash_of("model_window");
     let (asked, closed) = ctx.show_viewport_immediate(id, builder, |ui, _class| {
         let row = Armour {
@@ -319,7 +354,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
         app.pending_preview_override = Some(current);
         ctx.request_repaint();
     }
-    if closed {
+    if closed || asked.close {
         app.model_window_open = false;
     }
 }
@@ -453,27 +488,6 @@ mod tests {
             .any(|n| n.role() == Role::TextInput && n.label() == Some(BODY_SEARCH)));
     }
 
-    #[test]
-    fn a_model_of_another_game_gets_no_character_or_armour_rows() {
-        let nodes = nodes(|ui| {
-            body(ui, Some(triangle()), None);
-        });
-        assert!(nodes.iter().any(|n| n.role() == Role::Canvas));
-        assert!(
-            !nodes.iter().any(|n| n.role() == Role::TextInput),
-            "races and armour sets are World of Warcraft's"
-        );
-    }
-
-    #[test]
-    fn with_no_model_another_game_is_not_told_to_type_a_race() {
-        let (_, words) = drawn(|ui| {
-            body(ui, None, None);
-        });
-        assert!(!words.contains(&NOTHING.to_string()), "{words:?}");
-        assert!(words.contains(&NO_MODEL.to_string()), "{words:?}");
-    }
-
     fn no_armour(typed: &mut String) -> Armour<'_> {
         Armour {
             typed,
@@ -560,5 +574,90 @@ mod tests {
         });
         assert!(!canvas);
         assert!(words.contains(&NOTHING.to_string()), "{words:?}");
+    }
+
+    #[test]
+    fn a_model_of_another_game_gets_no_character_or_armour_rows() {
+        let nodes = nodes(|ui| {
+            body(ui, Some(triangle()), None);
+        });
+        assert!(nodes.iter().any(|n| n.role() == Role::Canvas));
+        assert!(
+            !nodes.iter().any(|n| n.role() == Role::TextInput),
+            "races and armour sets are World of Warcraft's"
+        );
+    }
+
+    #[test]
+    fn with_no_model_another_game_is_not_told_to_type_a_race() {
+        let (_, words) = drawn(|ui| {
+            body(ui, None, None);
+        });
+        assert!(!words.contains(&NOTHING.to_string()), "{words:?}");
+        assert!(words.contains(&NO_MODEL.to_string()), "{words:?}");
+    }
+
+    /// Under gamescope the window has no title bar, so it needs its own
+    /// way out.
+    #[test]
+    fn the_window_has_a_close_button() {
+        let (_, words) = drawn(|ui| {
+            body(ui, Some(triangle()), None);
+        });
+        assert!(words.contains(&CLOSE.to_string()), "{words:?}");
+    }
+
+    /// The Close button sits in a row at the top and leaves the rest of
+    /// the window to the model.  Laid out on its own it took the whole
+    /// height, sat halfway down and left the model no room.
+    #[test]
+    fn the_close_button_is_at_the_top_and_the_model_fills_the_rest() {
+        use crate::ui::a11y::testing::{bounds_of, nodes_sized};
+        let nodes = nodes_sized([900.0, 900.0], |ui| {
+            body(ui, Some(triangle()), None);
+        });
+        let close = bounds_of(&nodes, CLOSE);
+        assert!(close.y0 < 60.0, "Close is at y {}", close.y0);
+        let canvas = nodes
+            .iter()
+            .find(|n| n.role() == Role::Canvas)
+            .and_then(|n| n.bounds())
+            .expect("a canvas with bounds");
+        assert!(
+            canvas.height() > 600.0,
+            "the model is only {} tall",
+            canvas.height()
+        );
+    }
+
+    #[test]
+    fn escape_asks_the_window_to_close() {
+        let ctx = egui::Context::default();
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut close = false;
+        let input = egui::RawInput {
+            events: vec![escape],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            close = body(ui, None, None).close;
+        });
+        out.textures_delta.clear();
+        assert!(close);
+    }
+
+    /// Outside World of Warcraft the window is only a bigger view of the
+    /// selected model; in WoW it is also the character viewer.
+    #[test]
+    fn outside_wow_the_window_stays_open_only_with_a_model() {
+        assert!(!may_stay_open(false, false));
+        assert!(may_stay_open(false, true));
+        assert!(may_stay_open(true, false));
     }
 }

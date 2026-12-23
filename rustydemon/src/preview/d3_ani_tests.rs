@@ -226,3 +226,37 @@ fn glb_key_times_follow_the_stored_rate() {
     // Key 59 at 40 keys a second.
     assert!(json.contains("\"max\":[1.475"), "{json}");
 }
+
+#[test]
+fn bones_that_all_share_one_key_block_are_an_error() {
+    // 1,000 bones whose translation tracks all name the same 4,000 keys:
+    // 4 million keys from about 150 KB.
+    let bones = 1_000usize;
+    let keys = 4_000usize;
+    let mut b = vec![0u8; 0x200];
+    b[..4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    b[4..8].copy_from_slice(&0x76u32.to_le_bytes());
+    let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let names = b.len();
+    b.resize(names + bones * 64, b'a');
+    let table = b.len();
+    b.resize(table + bones * 24, 0);
+    let empty = b.len();
+    b.resize(empty + bones * 24, 0);
+    let block = b.len();
+    b.resize(block + keys * 16, 0);
+    put(&mut b, 0xF0, (empty - 16) as u32);
+    put(&mut b, 0x100, (empty - 16) as u32);
+    put(&mut b, 0xC0, bones as u32);
+    put(&mut b, 0xC4, (names - 16) as u32);
+    put(&mut b, 0xDC, (table - 16) as u32);
+    for i in 0..bones {
+        put(&mut b, table + i * 24, keys as u32);
+        put(&mut b, table + i * 24 + 4, (block - 16) as u32);
+    }
+    let err = parse(&b).err();
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("keys")),
+        "{err:?}"
+    );
+}

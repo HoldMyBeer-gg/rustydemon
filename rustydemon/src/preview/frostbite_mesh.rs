@@ -200,9 +200,17 @@ fn lod_data(lod: &Lod, res: &[u8], siblings: &SiblingFetcher<'_>) -> Result<Vec<
             .ok_or_else(|| format!("its vertices are in {path}, which could not be read"));
     }
     match &lod.inline {
-        Some(range) => Ok(res[range.clone()].to_vec()),
+        Some(range) => inline_bytes(res, range),
         None => Err("its vertices are kept inline, and the resource's meta was not found".into()),
     }
+}
+
+/// The part of a resource a level keeps its own data in.  The range comes
+/// from the file, so it may point past the end.
+pub(super) fn inline_bytes(res: &[u8], range: &std::ops::Range<usize>) -> Result<Vec<u8>, String> {
+    res.get(range.clone())
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| "its vertices are kept inline, past the end of the resource".to_string())
 }
 
 /// Give each batch the colour its section's material wears.  Returns what
@@ -280,19 +288,23 @@ fn cpu_mesh(lod: &Lod, data: &[u8]) -> Result<Mesh3dCpu, String> {
             material_id: u32::MAX,
             blend: Default::default(),
         });
-        mesh.indices.extend(indices.iter().map(|i| i + base));
+        mesh.indices
+            .extend(indices.iter().map(|i| i.saturating_add(base)));
         mesh.positions.extend(positions.into_iter().map(stand_up));
         mesh.uvs.extend(uvs);
     }
     if mesh.positions.is_empty() {
         return Err("it has no named sections to draw".into());
     }
+    let (mut low, mut high) = (mesh.bbox_min, mesh.bbox_max);
     for p in &mesh.positions {
-        for k in 0..3 {
-            mesh.bbox_min[k] = mesh.bbox_min[k].min(p[k]);
-            mesh.bbox_max[k] = mesh.bbox_max[k].max(p[k]);
+        for ((lo, hi), v) in low.iter_mut().zip(high.iter_mut()).zip(p.iter()) {
+            *lo = lo.min(*v);
+            *hi = hi.max(*v);
         }
     }
+    mesh.bbox_min = low;
+    mesh.bbox_max = high;
     Ok(mesh)
 }
 

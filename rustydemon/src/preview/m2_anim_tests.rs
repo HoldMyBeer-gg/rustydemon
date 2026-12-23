@@ -231,3 +231,26 @@ fn a_model_with_no_sequence_table_has_no_clips() {
     assert!(clips(&plain, &|_, _| None).unwrap().is_empty());
     assert!(anim_files(&plain).is_empty());
 }
+
+#[test]
+fn many_sequences_of_many_bones_cannot_ask_for_gigabytes() {
+    // 20,000 sequences of 20,000 bones: 400 million sets of keys from a
+    // file of three megabytes.
+    let mut b = md20(274);
+    put(
+        &mut b,
+        F_ANIMATIONS,
+        20_000,
+        &sequence(1, 0, 1000, 0x20, 0).repeat(20_000),
+    );
+    put(
+        &mut b,
+        F_BONES,
+        20_000,
+        &bone(-1, 0, -1, [0.0; 3]).repeat(20_000),
+    );
+    let began = std::time::Instant::now();
+    let got = clips(&b, &|_, _| None);
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    assert!(got.is_err());
+}

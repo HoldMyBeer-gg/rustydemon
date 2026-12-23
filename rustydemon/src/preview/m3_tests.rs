@@ -504,6 +504,11 @@ const TURN_ID: u32 = 0xB2;
 /// [`two_regions`] with bind matrices and one sequence, "Walk", a second
 /// long, that moves and turns the second bone.
 fn animated() -> Vec<u8> {
+    file(&file_chunks_animated())
+}
+
+/// The chunks of [`animated`].
+fn file_chunks_animated() -> Vec<Chunk> {
     let mut chunks = two_region_chunks(3);
     let modl = &mut chunks[0].3;
     put(modl, 16, &rf(1, 16));
@@ -556,7 +561,7 @@ fn animated() -> Vec<u8> {
         f32s("QUAT", 4, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]), // 28
         f32s("IREF", 16, &bind),                               // 29
     ]);
-    file(&chunks)
+    chunks
 }
 
 #[test]
@@ -620,4 +625,67 @@ fn the_summary_lists_the_sequences() {
     let text = summary(&parse(&animated()).unwrap());
     assert!(text.contains("Animations   1"), "{text}");
     assert!(text.contains("  Walk (1.0 s)"), "{text}");
+}
+
+// ── Small files that ask for a great deal ───────────────────────────────
+
+/// Parse, and say how long it took.
+fn timed(data: &[u8]) -> (Result<Model, String>, std::time::Duration) {
+    let began = std::time::Instant::now();
+    let got = parse(data);
+    (got, began.elapsed())
+}
+
+#[test]
+fn many_batches_of_one_long_region_cannot_copy_its_faces_without_end() {
+    // 50,000 batches each re-append a run of 60,000 face indices: 12 GB of
+    // indices from a file under a megabyte.
+    let mut chunks = two_region_chunks(3);
+    let div = &mut chunks[3].3;
+    put(div, 0, &rf(60_000, 5));
+    put(div, 24, &rf(50_000, 7));
+    chunks[4] = u16s("U16_", &[0; 60_000]);
+    let mut regions = region(3, 0, 3, 0, 60_000);
+    regions.extend(region(3, 3, 3, 3, 3));
+    chunks[5].3 = regions;
+    chunks[6] = ("BAT_", 1, 50_000, batch(0, 0).repeat(50_000));
+    let (got, took) = timed(&file(&chunks));
+    assert!(got.is_err(), "parsed in {took:?}");
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[test]
+fn many_bones_sharing_one_long_name_do_not_each_copy_it() {
+    // 5,000 bones whose name is one megabyte: 5 GB of names.
+    let mut chunks = two_region_chunks(3);
+    put(&mut chunks[0].3, 80, &rf(5_000, 12));
+    let mut bones = Vec::new();
+    for _ in 0..5_000 {
+        bones.extend(bone(13, 1 << 20, -1, [0.0; 3]));
+    }
+    chunks[11] = ("BONE", 1, 5_000, bones);
+    chunks[12] = chars(&"n".repeat(1 << 20));
+    let (got, took) = timed(&file(&chunks));
+    assert!(took.as_secs() < 5, "{took:?}");
+    if let Ok(m) = got {
+        assert!(m.bones.iter().all(|b| b.name.len() <= 1024));
+    }
+}
+
+#[test]
+fn sequences_whose_groups_repeat_one_collection_stop_soon() {
+    // 2,000 sequences, each walking a group that names collection 0 two
+    // thousand times: four million key reads.
+    let mut chunks = file_chunks_animated();
+    put(&mut chunks[0].3, 16, &rf(2_000, 16));
+    put(&mut chunks[0].3, 40, &rf(2_000, 18));
+    let seq = chunks[15].3.clone();
+    chunks[15] = ("SEQS", 1, 2_000, seq.repeat(2_000));
+    let mut group = rf(5, 17);
+    group.extend(rf(2_000, 19));
+    chunks[17] = ("STG_", 0, 2_000, group.repeat(2_000));
+    chunks[18] = u32s(&[0; 2_000]);
+    let (got, took) = timed(&file(&chunks));
+    assert!(took.as_secs() < 5, "{took:?}");
+    let _ = got;
 }

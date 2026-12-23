@@ -459,3 +459,40 @@ fn the_export_holds_the_parts_it_is_given() {
         ["A_Cloth_Mat", "A_normal_mat", "Chest_mat", "A_Cloth_Mat"]
     );
 }
+
+#[test]
+fn parts_that_all_share_one_vertex_and_index_range_are_an_error() {
+    // 500 parts, each naming the same 2,000 vertices and 50,000 indices:
+    // 25 million indices from about 400 KB.
+    let mut b = Builder::new();
+    let verts = b.region(&vec![0u8; 2_000 * 44]);
+    let idx = b.region(&vec![0u8; 50_000 * 2]);
+    let mut one = vec![0u8; 400];
+    let mut put = |at: usize, v: u32| one[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(4, 2_000);
+    put(8, verts);
+    put(0x28, 50_000);
+    put(0x2c, idx);
+    b.table(0xa8, 500, &one.repeat(500));
+    assert!(parse(&b.b).is_err());
+}
+
+#[test]
+fn a_material_keeps_only_its_first_few_colour_map_candidates() {
+    let mut b = Builder::new();
+    let words: Vec<u8> = (0..1_365u32)
+        .flat_map(|i| [1u32, 0, i + 2])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let bind = b.region(&words);
+    let mut blk = vec![0u8; 16];
+    blk[8..12].copy_from_slice(&bind.to_le_bytes());
+    let block = b.region(&blk);
+    let mut e = name_field("m", 128);
+    e.extend_from_slice(&block.to_le_bytes());
+    e.extend_from_slice(&0u32.to_le_bytes());
+    e.resize(144, 0);
+    b.table(0x1b4, 1, &e);
+    let app = parse(&b.b).unwrap();
+    assert_eq!(app.materials[0].colour_maps.len(), 256);
+}

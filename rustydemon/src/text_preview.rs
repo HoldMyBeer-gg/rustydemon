@@ -9,6 +9,9 @@
 //! BOMs and trailing NULs are stripped so the rendered text looks clean
 //! in the egui multiline view.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 /// Maximum number of bytes we'll ever render in the text preview: matches
 /// the existing hex preview cap of 256 bytes × many rows so the panel
 /// doesn't try to show multi-MB files all at once.

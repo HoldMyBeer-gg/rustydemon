@@ -49,15 +49,14 @@ pub struct Repository {
 
 /// Format 16 GUID bytes the way package file names spell them.
 pub fn uuid_string(b: &[u8; 16]) -> String {
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
+    // Groups of 4, 2, 2, 2 and 6 bytes.
+    b.iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let dash = if matches!(i, 4 | 6 | 8 | 10) { "-" } else { "" };
+            format!("{dash}{x:02x}")
+        })
+        .collect()
 }
 
 /// Parse a GUID spelled as in package file names.
@@ -67,15 +66,15 @@ pub fn parse_uuid(s: &str) -> Option<[u8; 16]> {
         return None;
     }
     let mut out = [0u8; 16];
-    for (i, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
-        out[i] = u8::from_str_radix(std::str::from_utf8(pair.as_slice()).ok()?, 16).ok()?;
+    for (byte, pair) in out.iter_mut().zip(hex.as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair.as_slice()).ok()?, 16).ok()?;
     }
     Some(out)
 }
 
 /// Where a resource's file lives in the packages (textures add `.6`).
 pub fn package_path(guid: &str) -> String {
-    format!("Package/{}/{guid}", &guid[..2.min(guid.len())])
+    format!("Package/{}/{guid}", guid.get(..2).unwrap_or(guid))
 }
 
 /// The folder list's first name stands for "no folder".
@@ -114,13 +113,14 @@ impl Repository {
         let mut by_guid = HashMap::with_capacity(count);
         for i in 0..count {
             r.take(5)?;
-            let guid: [u8; 16] = r.take(16)?.try_into().expect("16 bytes");
+            let guid: [u8; 16] = r.array()?;
             let name = r.string16()?;
             let folder = r.u16()?;
             let kind = r.u16()?;
             let n = r.u16()? as usize;
             let first = deps.len() as u32;
-            for chunk in r.take(16 * n)?.as_chunks::<16>().0 {
+            // n came from 16 bits, so this cannot reach the limit.
+            for chunk in r.take(n.saturating_mul(16))?.as_chunks::<16>().0 {
                 deps.push(*chunk);
             }
             by_guid.insert(guid, i as u32);
@@ -159,7 +159,9 @@ impl Repository {
     }
 
     pub fn get_raw(&self, guid: &[u8; 16]) -> Option<&Resource> {
-        self.by_guid.get(guid).map(|&i| &self.resources[i as usize])
+        self.by_guid
+            .get(guid)
+            .and_then(|&i| self.resources.get(i as usize))
     }
 
     /// Folder of a resource, empty when it has none.
@@ -177,7 +179,9 @@ impl Repository {
     }
 
     pub fn deps(&self, r: &Resource) -> &[[u8; 16]] {
-        &self.deps[r.deps.start as usize..r.deps.end as usize]
+        self.deps
+            .get(r.deps.start as usize..r.deps.end as usize)
+            .unwrap_or_default()
     }
 
     /// A path that names the resource: its folder, name and type.
@@ -198,8 +202,11 @@ impl Repository {
                 .map(|(i, r)| (self.readable_path(r), i as u32))
                 .collect()
         });
-        if let Some(&i) = readable.get(path) {
-            return Some(uuid_string(&self.resources[i as usize].guid));
+        if let Some(r) = readable
+            .get(path)
+            .and_then(|&i| self.resources.get(i as usize))
+        {
+            return Some(uuid_string(&r.guid));
         }
         let file = path.rsplit('/').next()?;
         let guid = parse_uuid(file.split('.').next()?)?;
@@ -221,8 +228,13 @@ impl Repository {
             users
         });
         let mut out = Vec::new();
-        for &m in users.get(&mesh).into_iter().flatten() {
-            for d in self.deps(&self.resources[m as usize]) {
+        let models = users
+            .get(&mesh)
+            .into_iter()
+            .flatten()
+            .filter_map(|&m| self.resources.get(m as usize));
+        for model in models {
+            for d in self.deps(model) {
                 let s = uuid_string(d);
                 if self.get_raw(d).is_some_and(|r| self.kind(r) == "Material") && !out.contains(&s)
                 {
@@ -244,26 +256,25 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], MessiahError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .filter(|&e| e <= self.data.len())
-            .ok_or_else(|| {
-                MessiahError::Malformed(format!("registry truncated at byte {}", self.pos))
-            })?;
-        let s = &self.data[self.pos..end];
+        let truncated =
+            || MessiahError::Malformed(format!("registry truncated at byte {}", self.pos));
+        let end = self.pos.checked_add(n).ok_or_else(truncated)?;
+        let s = self.data.get(self.pos..end).ok_or_else(truncated)?;
         self.pos = end;
         Ok(s)
     }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], MessiahError> {
+        let at = self.pos;
+        self.take(N)?
+            .first_chunk::<N>()
+            .copied()
+            .ok_or_else(|| MessiahError::Malformed(format!("registry truncated at byte {at}")))
+    }
     fn u16(&mut self) -> Result<u16, MessiahError> {
-        Ok(u16::from_le_bytes(
-            self.take(2)?.try_into().expect("2 bytes"),
-        ))
+        Ok(u16::from_le_bytes(self.array()?))
     }
     fn u32(&mut self) -> Result<u32, MessiahError> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().expect("4 bytes"),
-        ))
+        Ok(u32::from_le_bytes(self.array()?))
     }
     fn string16(&mut self) -> Result<String, MessiahError> {
         let n = self.u16()? as usize;

@@ -5,6 +5,9 @@
 //! SC1 case) with either a trailing 256-color palette or a header EGA
 //! palette fallback.
 
+// Not yet moved to checked indexing and arithmetic.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
 use std::sync::Arc;
 
 use super::{ExportAction, PreviewOutput, PreviewPlugin};
@@ -166,14 +169,23 @@ pub(crate) fn decode_pcx_indices(data: &[u8]) -> Result<(Vec<u8>, u32, u32, u32)
         return Err("unsupported PCX plane count (expected 1)");
     }
 
-    let width = xmax.wrapping_sub(xmin) + 1;
-    let height = ymax.wrapping_sub(ymin) + 1;
-    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+    // Both edges are counted in, so a far edge before the near one is no size.
+    let span = |near: u32, far: u32| far.checked_sub(near)?.checked_add(1);
+    let (Some(width), Some(height)) = (span(xmin, xmax), span(ymin, ymax)) else {
         return Err("invalid PCX dimensions");
+    };
+    if width > 8192 || height > 8192 {
+        return Err("invalid PCX dimensions");
+    }
+    if bytes_per_line < width {
+        return Err("PCX lines are shorter than the image is wide");
     }
 
     let total_scanline_bytes = (bytes_per_line as usize) * (height as usize);
-    let mut raw = Vec::with_capacity(total_scanline_bytes);
+    // A run byte pair makes at most 63 pixels, so no more can come out of
+    // the file than that, whatever the header says.
+    let can_make = data.len().saturating_sub(128).saturating_mul(63);
+    let mut raw = Vec::with_capacity(total_scanline_bytes.min(can_make));
     let mut i = 128usize;
     while raw.len() < total_scanline_bytes {
         if i >= data.len() {
@@ -270,4 +282,62 @@ pub fn parse_palette_file(data: &[u8]) -> Option<Vec<u8>> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// An 8-bit RLE PCX header of `width` x `height` with `bytes_per_line`.
+    fn header(width: u16, height: u16, bytes_per_line: u16) -> Vec<u8> {
+        let mut h = vec![0u8; 128];
+        h[0] = 0x0A;
+        h[2] = 1;
+        h[3] = 8;
+        h[8..10].copy_from_slice(&(width - 1).to_le_bytes());
+        h[10..12].copy_from_slice(&(height - 1).to_le_bytes());
+        h[65] = 1;
+        h[66..68].copy_from_slice(&bytes_per_line.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn an_honest_image_decodes() {
+        let mut data = header(2, 2, 2);
+        data.extend([0xC4, 7]); // four pixels of colour 7
+        let (rgba, w, h) = decode_pcx(&data).unwrap();
+        assert_eq!((rgba.len(), w, h), (16, 2, 2));
+    }
+
+    /// Found by the `pcx` fuzz target. The size is the far edge less the
+    /// near one, plus one, and an edge one before the near one made that
+    /// sum overflow.
+    #[test]
+    fn a_far_edge_one_before_the_near_edge_is_an_error_not_a_panic() {
+        for at in [4, 6] {
+            let mut data = header(2, 2, 2);
+            // The near edge, x then y, sits just past the far edge.
+            let far = u16::from_le_bytes([data[at + 4], data[at + 5]]);
+            data[at..at + 2].copy_from_slice(&(far + 2).to_le_bytes());
+            data[at + 4..at + 6].copy_from_slice(&(far + 1).to_le_bytes());
+            data.extend([0xC4, 7]);
+            assert_eq!(
+                decode_pcx_indices(&data).err(),
+                Some("invalid PCX dimensions")
+            );
+        }
+    }
+
+    #[test]
+    fn lines_shorter_than_the_image_is_wide_are_an_error_not_a_panic() {
+        let mut data = header(100, 2, 1);
+        data.extend([0xC2, 7]);
+        assert!(decode_pcx(&data).is_err());
+    }
+
+    #[test]
+    fn a_huge_header_with_no_pixels_is_an_error() {
+        // 8192 rows of 65535 bytes is 512 MiB, from a file of 128 bytes.
+        assert!(decode_pcx_indices(&header(8192, 8192, u16::MAX)).is_err());
+    }
 }
