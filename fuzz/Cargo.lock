@@ -3780,7 +3780,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustydemon"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -3791,6 +3791,7 @@ dependencies = [
  "rfd",
  "rodio",
  "rustydemon-blp2",
+ "rustydemon-frostbite",
  "rustydemon-gr2",
  "rustydemon-lib",
  "rustydemon-mdx",
@@ -3805,9 +3806,17 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-blp2"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "image",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rustydemon-frostbite"
+version = "0.10.1"
+dependencies = [
+ "flate2",
  "thiserror 2.0.21",
 ]
 
@@ -3823,24 +3832,26 @@ dependencies = [
  "rustydemon-mdx",
  "rustydemon-messiah",
  "rustydemon-mpk",
+ "rustydemon-myp",
 ]
 
 [[package]]
 name = "rustydemon-gr2"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustydemon-lib"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "bitflags 2.13.2",
  "flate2",
  "globset",
  "hex-literal",
  "md-5",
+ "rustydemon-frostbite",
  "rustydemon-messiah",
  "rustydemon-mpk",
  "thiserror 2.0.21",
@@ -3849,14 +3860,14 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-mdx"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustydemon-messiah"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "rustydemon-mpk",
  "thiserror 2.0.21",
@@ -3864,11 +3875,29 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-mpk"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "lz4_flex",
  "md-5",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rustydemon-myp"
+version = "0.10.1"
+dependencies = [
+ "flate2",
+ "ruzstd",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
 ]
 
 [[package]]

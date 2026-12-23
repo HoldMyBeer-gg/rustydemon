@@ -84,6 +84,14 @@ crate = "rustydemon-messiah"
 allow = ["AGPL-3.0-or-later"]
 crate = "rustydemon-mpk"
 
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-myp"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "rustydemon-frostbite"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
