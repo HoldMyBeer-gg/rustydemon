@@ -1,0 +1,16 @@
+[package]
+name         = "rustydemon-myp"
+description  = "Rust library for reading MYP archives (.tor files of Star Wars: The Old Republic)"
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+license-file.workspace = true
+repository.workspace = true
+readme               = "README.md"
+keywords             = ["myp", "tor", "archive", "swtor", "zstd"]
+categories           = ["parser-implementations", "game-development"]
+
+[dependencies]
+thiserror = "2"
+flate2    = "1"
+ruzstd    = "0.9"

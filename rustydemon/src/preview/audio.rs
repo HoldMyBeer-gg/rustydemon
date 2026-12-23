@@ -16,6 +16,10 @@ impl PreviewPlugin for AudioPreview {
         "audio"
     }
 
+    fn family(&self) -> super::Family {
+        super::Family::Any
+    }
+
     fn can_preview(&self, filename: &str, data: &[u8]) -> bool {
         crate::audio::is_audio_filename(filename) && data.len() >= 4
     }

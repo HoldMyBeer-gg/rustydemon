@@ -16,6 +16,7 @@ rustydemon-lib = { path = "../rustydemon-lib" }
 rustydemon-mdx = { path = "../rustydemon-mdx" }
 rustydemon-messiah = { path = "../rustydemon-messiah" }
 rustydemon-mpk = { path = "../rustydemon-mpk" }
+rustydemon-myp = { path = "../rustydemon-myp" }
 
 # A workspace of its own: the fuzz targets need the nightly toolchain, and
 # the main workspace builds on stable.
@@ -195,6 +196,20 @@ bench = false
 [[bin]]
 name = "mpk_payload"
 path = "fuzz_targets/mpk_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "myp_archive"
+path = "fuzz_targets/myp_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "myp_payload"
+path = "fuzz_targets/myp_payload.rs"
 test = false
 doc = false
 bench = false

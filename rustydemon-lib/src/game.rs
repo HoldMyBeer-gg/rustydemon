@@ -30,6 +30,8 @@ pub enum GameType {
     Zeus,
     Rtro,
     Anbs,
+    /// Dragon Age: Inquisition.  Not CASC: a Frostbite install.
+    DragonAgeInquisition,
     DiabloRTL,
     DiabloRTL2,
     Warcraft,
@@ -106,6 +108,9 @@ impl GameType {
         }
         if uid.starts_with("anbs") {
             return Ok(Self::Anbs);
+        }
+        if uid.starts_with("dai") {
+            return Ok(Self::DragonAgeInquisition);
         }
         if uid.starts_with("fenris") {
             return Ok(Self::DiabloIV);

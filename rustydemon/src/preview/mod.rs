@@ -33,6 +33,12 @@ pub mod db2;
 pub mod dds;
 #[cfg(test)]
 mod dds_tests;
+pub mod frostbite_mesh;
+#[cfg(test)]
+mod frostbite_mesh_tests;
+pub mod frostbite_tex;
+#[cfg(test)]
+mod frostbite_tex_tests;
 pub mod gear;
 pub mod geosets;
 pub mod gltf;
@@ -58,12 +64,16 @@ mod mdx_tests;
 pub mod messiah;
 pub mod model3d;
 pub mod model_d2r;
+#[cfg(test)]
+mod obj_export_tests;
 pub mod pcx;
 pub mod pow;
 pub mod tex;
 pub mod text;
 pub mod texture;
 pub mod vid;
+#[cfg(test)]
+mod viewers_tests;
 
 use std::sync::Arc;
 
@@ -291,6 +301,33 @@ pub struct SiblingFetcher<'a> {
     /// Diablo Immortal's resource registry, for previews that follow a
     /// mesh to its materials and textures. `None` for other games.
     pub messiah_repo: &'a dyn Fn() -> Option<Arc<rustydemon_messiah::repository::Repository>>,
+    /// The textures a Frostbite mesh wears, by the mesh's asset name.
+    pub frostbite_look: &'a dyn Fn(&str) -> frostbite_mesh::Look,
+}
+
+/// The engine a viewer's format belongs to.  The viewer dropdown offers
+/// a game the viewers of its own engine and the general ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// A format any game may carry: plain text, sound, common pictures.
+    Any,
+    /// Blizzard's own games.  One game's format can turn up in another,
+    /// so they are offered together.
+    Blizzard,
+    /// Diablo Immortal's engine.
+    Messiah,
+    /// Dragon Age: Inquisition's engine.
+    Frostbite,
+}
+
+impl Family {
+    pub fn of(game: rustydemon_lib::GameType) -> Self {
+        match game {
+            rustydemon_lib::GameType::Anbs => Family::Messiah,
+            rustydemon_lib::GameType::DragonAgeInquisition => Family::Frostbite,
+            _ => Family::Blizzard,
+        }
+    }
 }
 
 /// Plug-in interface for format-specific preview panels.
@@ -302,6 +339,11 @@ pub trait PreviewPlugin: Send + Sync {
     /// and future plugin-management UI.
     #[allow(dead_code)]
     fn name(&self) -> &str;
+
+    /// The engine the format belongs to.
+    fn family(&self) -> Family {
+        Family::Blizzard
+    }
 
     /// Return `true` if this plugin should handle the given file.
     ///
@@ -358,6 +400,9 @@ pub fn registry() -> Vec<Box<dyn PreviewPlugin>> {
         // Diablo Immortal mesh objects: magic plus a vertex layout name.
         Box::new(messiah::MessiahMeshPreview),
         Box::new(messiah::MessiahTexturePreview),
+        // Dragon Age: Inquisition, by the extension its listing gives.
+        Box::new(frostbite_tex::FrostbiteTexturePreview),
+        Box::new(frostbite_mesh::FrostbiteMeshPreview),
         Box::new(adt::AdtPreview),
         Box::new(pow::PowPreview),
         Box::new(vid::VidPreview),
@@ -405,11 +450,17 @@ pub fn run_with_override(
     Some(plugin.build(name, data, ctx, siblings))
 }
 
-/// Names of every registered plugin, in the same order as
-/// [`registry`].  The preview panel uses this to populate its
-/// "Viewer:" override dropdown.
-pub fn plugin_names() -> Vec<String> {
-    registry().iter().map(|p| p.name().to_owned()).collect()
+/// The viewers worth offering for `game`, each with its place in
+/// [`registry`]: those of the game's engine and the general ones.  With
+/// no game given, all of them.
+pub fn viewers_for(game: Option<rustydemon_lib::GameType>) -> Vec<(usize, String)> {
+    let family = game.map(Family::of);
+    registry()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| family.is_none_or(|f| p.family() == Family::Any || p.family() == f))
+        .map(|(at, p)| (at, p.name().to_owned()))
+        .collect()
 }
 
 /// Encode a `Mesh3dCpu` as Wavefront OBJ.  Used by model preview
@@ -464,7 +515,12 @@ pub fn encode_obj_with_materials(
     let mut mtl = String::new();
     let _ = writeln!(mtl, "# rustydemon material export");
     for (i, mat) in mesh.materials.iter().enumerate() {
-        let mat_name = format!("material_{i}");
+        // Named after the file: two exports brought into one scene keep
+        // their own materials.
+        let mat_name = format!("{stem}_{i}");
+        let through_alpha = mesh.batches.iter().any(|b| {
+            b.material_id as usize == i && matches!(b.blend, Blend::AlphaKey | Blend::Alpha)
+        });
         let _ = writeln!(mtl, "\nnewmtl {mat_name}");
         if let Some(rgba) = &mat.rgba {
             let tex_name = format!("{stem}_tex{i}.png");
@@ -474,6 +530,9 @@ pub fn encode_obj_with_materials(
             std::fs::write(&tex_path, &png)
                 .map_err(|e| format!("write {}: {e}", tex_path.display()))?;
             let _ = writeln!(mtl, "map_Kd {tex_name}");
+            if through_alpha {
+                let _ = writeln!(mtl, "map_d {tex_name}");
+            }
         }
     }
 
@@ -497,9 +556,9 @@ pub fn encode_obj_with_materials(
     // Group faces by batch so each batch gets its material assignment.
     for (bi, batch) in mesh.batches.iter().enumerate() {
         let mat_name = if (batch.material_id as usize) < mesh.materials.len() {
-            format!("material_{}", batch.material_id)
+            format!("{stem}_{}", batch.material_id)
         } else {
-            format!("material_{bi}")
+            format!("{stem}_{bi}")
         };
         let Some(range) = batch.range_in(mesh.indices.len()) else {
             continue;

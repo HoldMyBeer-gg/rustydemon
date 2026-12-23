@@ -3941,6 +3941,7 @@ dependencies = [
  "rfd",
  "rodio",
  "rustydemon-blp2",
+ "rustydemon-frostbite",
  "rustydemon-gr2",
  "rustydemon-lib",
  "rustydemon-mdx",
@@ -3984,6 +3985,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustydemon-frostbite"
+version = "0.10.1"
+dependencies = [
+ "flate2",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "rustydemon-gr2"
 version = "0.10.1"
 dependencies = [
@@ -3999,6 +4008,7 @@ dependencies = [
  "globset",
  "hex-literal",
  "md-5",
+ "rustydemon-frostbite",
  "rustydemon-messiah",
  "rustydemon-mpk",
  "thiserror 2.0.18",
@@ -4028,6 +4038,24 @@ dependencies = [
  "lz4_flex",
  "md-5",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "rustydemon-myp"
+version = "0.10.1"
+dependencies = [
+ "flate2",
+ "ruzstd",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
 ]
 
 [[package]]

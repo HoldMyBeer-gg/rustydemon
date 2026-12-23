@@ -135,11 +135,12 @@ pub fn game_dirs(places: &[Place]) -> Vec<PathBuf> {
     found
 }
 
-/// Whether `dir` is a game install: a `.build.info`, or the `.build.config`
-/// that is all a Steam static container has.
+/// Whether `dir` is a game install: a `.build.info`, the `.build.config`
+/// that is all a Steam static container has, or a Frostbite `Data/` folder.
 fn is_game(dir: &Path) -> bool {
     dir.join(".build.info").exists()
         || rustydemon_lib::CascConfig::static_build_config(dir).is_some()
+        || rustydemon_lib::CascConfig::is_frostbite(dir)
 }
 
 fn look(place: &Place, found: &mut Vec<PathBuf>) {
@@ -223,6 +224,7 @@ const PRODUCT_NAMES: &[(&str, &str)] = &[
     ("fore", "Spyro"),
     ("zeus", "Call of Duty: MW"),
     ("gryphon", "Call of Duty: BO6"),
+    ("dai", "Dragon Age: Inquisition"),
 ];
 
 /// A search for installs running on its own thread.  Looking can stall for
@@ -459,6 +461,23 @@ mod tests {
         assert_eq!(
             labelled(found),
             [("Diablo II: Resurrected [Steam]".to_owned(), d2r)]
+        );
+    }
+
+    /// A Frostbite game has no build files at all: a catalogue beside a
+    /// layout table under `Data/` is what marks it.
+    #[test]
+    fn finds_a_frostbite_install() {
+        let s = Scratch::new("frostbite");
+        let dai = s.0.join("Steam/steamapps/common/Dragon Age Inquisition");
+        std::fs::create_dir_all(dai.join("Data")).unwrap();
+        std::fs::write(dai.join("Data/cas.cat"), "").unwrap();
+        std::fs::write(dai.join("Data/layout.toc"), "").unwrap();
+        let found = game_dirs(&[Place::Steam(s.0.join("Steam"))]);
+        assert_eq!(found, vec![dai.clone()]);
+        assert_eq!(
+            labelled(found),
+            [("Dragon Age: Inquisition [Steam]".to_owned(), dai)]
         );
     }
 

@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn viewer_dropdown_has_a_name() {
-        let names = vec!["BLP".to_string(), "Text".to_string()];
+        let names = vec![(0, "BLP".to_string()), (1, "Text".to_string())];
         let n = named(&nodes(|ui| {
             crate::ui::preview::viewer_combo(ui, None, &names);
         }));

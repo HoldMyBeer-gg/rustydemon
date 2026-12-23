@@ -136,6 +136,7 @@ mod tests {
             monster_skins: &no_skins,
             character: &|| Ok(None),
             messiah_repo: &no_repo,
+            frostbite_look: &|_| crate::preview::frostbite_mesh::Look::Unavailable,
         };
         GrpPreview.build(name, data, &egui::Context::default(), &siblings)
     }

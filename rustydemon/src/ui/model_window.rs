@@ -16,7 +16,7 @@ use crate::preview::{Mesh3dCpu, PreviewOutput};
 use crate::ui::theme::rd;
 
 pub const TITLE: &str = "Rusty Demon - Model";
-/// In the View menu.
+/// In the View menu, with World of Warcraft open.
 pub const MENU: &str = "Character Viewer";
 /// On the button that opens the window.
 pub const OPEN: &str = "Open in window";
@@ -307,6 +307,7 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
             }
         }
     }
+    let wow = is_wow(app);
     let mut who = std::mem::take(&mut app.body_query);
     let mut typed = std::mem::take(&mut app.set_query);
     let wearing = app.worn_name.clone();
