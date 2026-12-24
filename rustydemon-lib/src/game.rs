@@ -32,6 +32,8 @@ pub enum GameType {
     Anbs,
     /// Dragon Age: Inquisition.  Not CASC: a Frostbite install.
     DragonAgeInquisition,
+    /// Star Wars: The Old Republic.  Not CASC: MYP archives.
+    OldRepublic,
     DiabloRTL,
     DiabloRTL2,
     Warcraft,
@@ -111,6 +113,9 @@ impl GameType {
         }
         if uid.starts_with("dai") {
             return Ok(Self::DragonAgeInquisition);
+        }
+        if uid.starts_with("swtor") {
+            return Ok(Self::OldRepublic);
         }
         if uid.starts_with("fenris") {
             return Ok(Self::DiabloIV);

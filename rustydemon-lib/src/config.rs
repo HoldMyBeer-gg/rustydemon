@@ -242,6 +242,9 @@ impl CascConfig {
         if Self::is_frostbite(base_path.as_ref()) {
             return vec!["dai".to_owned()];
         }
+        if Self::is_swtor(base_path.as_ref()) {
+            return vec!["swtor".to_owned()];
+        }
         let path = base_path.as_ref().join(".build.info");
         let Ok(file) = std::fs::File::open(&path) else {
             // Steam's static containers have no `.build.info` to ask.
@@ -367,6 +370,21 @@ impl CascConfig {
         CascConfig {
             game_type: GameType::DragonAgeInquisition,
             product: "dai".to_owned(),
+            ..Self::for_mpk(base_path)
+        }
+    }
+
+    /// Whether `base_path` is a Star Wars: The Old Republic install: an
+    /// `Assets` folder with a MYP archive in it.
+    pub fn is_swtor(base_path: impl AsRef<Path>) -> bool {
+        rustydemon_myp::is_install(base_path.as_ref())
+    }
+
+    /// Stand-in config for an Old Republic install, which has no build files.
+    pub fn for_swtor(base_path: impl AsRef<Path>) -> Self {
+        CascConfig {
+            game_type: GameType::OldRepublic,
+            product: "swtor".to_owned(),
             ..Self::for_mpk(base_path)
         }
     }

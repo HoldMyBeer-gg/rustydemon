@@ -266,6 +266,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "myp_names"
+path = "fuzz_targets/myp_names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "myp_payload"
 path = "fuzz_targets/myp_payload.rs"
 test = false

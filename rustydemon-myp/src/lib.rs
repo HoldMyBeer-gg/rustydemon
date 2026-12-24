@@ -49,8 +49,21 @@ use std::{
     path::Path,
 };
 
+// Lays out bytes of its own making and reads no file.
+#[cfg(any(test, feature = "fixture"))]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+pub mod fixture;
+mod install;
+mod names;
 #[cfg(test)]
 mod tests;
+
+pub use install::{is_install, Install, InstallFile, MAX_ARCHIVES};
+pub use names::{
+    manifest_materials, manifest_path, manifest_paths, material_path, material_paths,
+    material_texture, slot_of, MANIFEST_SLOTS, MAX_MATERIALS_PER_ASSET, MAX_NAMES,
+    MAX_NAMES_PER_FILE, MAX_NAME_LEN,
+};
 
 /// Errors from reading a MYP archive.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +72,8 @@ pub enum MypError {
     Io(#[from] std::io::Error),
     #[error("not a MYP archive")]
     NotAnArchive,
+    #[error("{} is not an install: no archives under Assets", .0.display())]
+    NotAnInstall(std::path::PathBuf),
     #[error("MYP archive is truncated or malformed: {0}")]
     Malformed(String),
     #[error("file of {0} bytes is larger than this reader will unpack")]

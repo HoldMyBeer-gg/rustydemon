@@ -3863,6 +3863,7 @@ dependencies = [
  "rustydemon-frostbite",
  "rustydemon-messiah",
  "rustydemon-mpk",
+ "rustydemon-myp",
  "thiserror 2.0.21",
  "ureq",
 ]

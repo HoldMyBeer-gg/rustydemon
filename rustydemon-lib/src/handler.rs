@@ -101,6 +101,9 @@ pub struct CascHandler {
     /// A Frostbite install: present only for Dragon Age: Inquisition.  Keys
     /// from [`root::frostbite::key_for`] index into it.
     frostbite: Option<Arc<root::frostbite::FrostbiteStore>>,
+    /// MYP archives: present only for Star Wars: The Old Republic.  Keys
+    /// from [`root::myp::key_for`] index into it.
+    myp: Option<Arc<root::myp::MypStore>>,
     /// Diablo Immortal's resource registry: names, types and dependencies
     /// of everything in the MPK packages.
     mpk_repository: Option<Arc<Repository>>,
@@ -155,6 +158,9 @@ impl CascHandler {
         }
         if CascConfig::is_frostbite(base_path) {
             return Self::finish_frostbite(base_path);
+        }
+        if CascConfig::is_swtor(base_path) {
+            return Self::finish_myp(base_path);
         }
 
         // Steam-style static-container installs ship only a `.build.config`
@@ -379,6 +385,7 @@ impl CascHandler {
             static_container: None,
             mpk: None,
             frostbite: None,
+            myp: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: cdn_fetcher,
@@ -430,6 +437,7 @@ impl CascHandler {
             static_container: Some(container),
             mpk: None,
             frostbite: None,
+            myp: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -467,6 +475,7 @@ impl CascHandler {
             static_container: None,
             mpk: Some(Arc::new(archive)),
             frostbite: None,
+            myp: None,
             mpk_repository: repository,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -496,6 +505,36 @@ impl CascHandler {
             static_container: None,
             mpk: None,
             frostbite: Some(store),
+            myp: None,
+            mpk_repository: None,
+            #[cfg(feature = "cdn")]
+            cdn: None,
+            root: Box::new(root),
+            locale: LocaleFlags::ALL,
+            root_folder: None,
+            filenames: HashMap::new(),
+            data_files: Mutex::new(HashMap::new()),
+            validate_hashes: false,
+            texture_base_index: None,
+        })
+    }
+
+    /// Open a Star Wars: The Old Republic install: every archive under its
+    /// `Assets` folder.
+    fn finish_myp(base_path: &std::path::Path) -> Result<Self, CascError> {
+        let install = rustydemon_myp::Install::open(base_path).map_err(myp_error)?;
+        // The install's own manifests and materials name a share of its
+        // files; the rest are listed by hash.
+        let names = install.known_paths();
+        let (store, root) = root::myp::MypStore::new(install, &names);
+        Ok(CascHandler {
+            config: CascConfig::for_swtor(base_path),
+            encoding: None,
+            local_index: None,
+            static_container: None,
+            mpk: None,
+            frostbite: None,
+            myp: Some(Arc::new(store)),
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -742,6 +781,17 @@ impl CascHandler {
                 .map(|entry| entry.meta.clone())
                 .ok_or_else(|| CascError::FileNotFound(path.to_owned()));
         }
+        // An Old Republic file reads by the path the game asks for, whether
+        // or not the tree lists it there.
+        if let Some(store) = &self.myp {
+            if !self.file_exists_by_name(path) {
+                return store
+                    .install()
+                    .read_path(&root::myp::game_path(path))
+                    .ok_or_else(|| CascError::FileNotFound(path.to_owned()))?
+                    .map_err(myp_error);
+            }
+        }
         let hash = jenkins96(path);
         self.open_file_by_hash(hash).map_err(|e| match e {
             CascError::FileNotFound(_) => CascError::FileNotFound(path.to_owned()),
@@ -790,6 +840,9 @@ impl CascHandler {
         }
         if let Some(store) = &self.frostbite {
             return read_frostbite(store, ekey);
+        }
+        if let Some(store) = &self.myp {
+            return read_myp(store, ekey);
         }
         if let Some(container) = &self.static_container {
             // `open_by_ekey` autodetects BLTE vs raw zlib (D4's VFS roots
@@ -954,6 +1007,7 @@ impl CascHandler {
                 static_container: None,
                 mpk: Some(Arc::clone(archive)),
                 frostbite: None,
+                myp: None,
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -972,6 +1026,26 @@ impl CascHandler {
                 static_container: None,
                 mpk: None,
                 frostbite: Some(Arc::clone(store)),
+                myp: None,
+                #[cfg(feature = "cdn")]
+                cdn: None,
+                #[cfg(feature = "cdn")]
+                cdn_archive: None,
+            });
+        }
+
+        if let Some(store) = &self.myp {
+            return Ok(PreparedLoad {
+                storage_dir: None,
+                archive_index: 0,
+                offset: 0,
+                size: 0,
+                ekey,
+                validate_hashes: self.validate_hashes,
+                static_container: None,
+                mpk: None,
+                frostbite: None,
+                myp: Some(Arc::clone(store)),
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -993,6 +1067,7 @@ impl CascHandler {
                 static_container: Some(Arc::clone(container)),
                 mpk: None,
                 frostbite: None,
+                myp: None,
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -1043,6 +1118,7 @@ impl CascHandler {
             static_container: None,
             mpk: None,
             frostbite: None,
+            myp: None,
             #[cfg(feature = "cdn")]
             cdn: self.cdn.clone(),
             #[cfg(feature = "cdn")]
@@ -1079,6 +1155,8 @@ pub struct PreparedLoad {
     mpk: Option<Arc<MpkArchive>>,
     /// A Frostbite install, when the source is Dragon Age: Inquisition.
     frostbite: Option<Arc<root::frostbite::FrostbiteStore>>,
+    /// MYP archives, when the source is Star Wars: The Old Republic.
+    myp: Option<Arc<root::myp::MypStore>>,
     #[cfg(feature = "cdn")]
     cdn: Option<std::sync::Arc<crate::cdn::CdnFetcher>>,
     /// Where the block sits inside a CDN archive, when the local index
@@ -1108,6 +1186,9 @@ impl PreparedLoad {
         }
         if let Some(store) = &self.frostbite {
             return read_frostbite(store, &self.ekey);
+        }
+        if let Some(store) = &self.myp {
+            return read_myp(store, &self.ekey);
         }
         // Static-container backend short-circuits: the container knows how
         // to resolve the EKey to a chunk file and decode the blob
@@ -1302,6 +1383,7 @@ mod missing_key_tests {
             static_container: None,
             mpk: None,
             frostbite: None,
+            myp: None,
             cdn: Some(unreachable_cdn(scratch_dir("preparedload-cache"))),
             cdn_archive: None,
         };
@@ -1342,6 +1424,7 @@ mod missing_key_tests {
             static_container: None,
             mpk: None,
             frostbite: None,
+            myp: None,
             cdn: Some(unreachable_cdn(scratch_dir("nolocal-cache"))),
             cdn_archive: None,
         };
@@ -1387,6 +1470,7 @@ mod missing_key_tests {
             static_container: None,
             mpk: None,
             frostbite: None,
+            myp: None,
             cdn: Some(Arc::new(cdn)),
             cdn_archive: Some(crate::types::CdnArchiveLocation {
                 archive: "c405cf87ca4ac10b3d7ae2d378ec1fd6".into(),
@@ -1427,6 +1511,21 @@ fn read_frostbite(
         .read(key)
         .ok_or_else(|| CascError::IndexNotFound(key.to_hex()))?
         .map_err(frostbite_error)
+}
+
+/// Read the Old Republic file named by a key from [`root::myp::key_for`].
+fn read_myp(store: &root::myp::MypStore, key: &Md5Hash) -> Result<Vec<u8>, CascError> {
+    store
+        .read(key)
+        .ok_or_else(|| CascError::IndexNotFound(key.to_hex()))?
+        .map_err(myp_error)
+}
+
+fn myp_error(e: rustydemon_myp::MypError) -> CascError {
+    match e {
+        rustydemon_myp::MypError::Io(io) => CascError::Io(io),
+        other => CascError::InvalidData(other.to_string()),
+    }
 }
 
 fn frostbite_error(e: FrostbiteError) -> CascError {
@@ -1813,6 +1912,139 @@ mod frostbite_tests {
             .to_string();
         assert!(message.contains("cas_01.cas"), "{message}");
         assert!(message.starts_with("I/O error"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod myp_tests {
+    use rustydemon_myp::fixture::{
+        install, ARCHIVES, FILES, MATERIAL_PATH, NAMED_BODY, NAMED_PATH, TEXTURE_BODY,
+        TEXTURE_PATH, UNNAMED_BODY, UNNAMED_HASH,
+    };
+
+    use super::*;
+
+    fn unnamed() -> String {
+        root::myp::unnamed_path(ARCHIVES[1], UNNAMED_HASH)
+    }
+
+    #[test]
+    fn opens_an_old_republic_install_by_path() {
+        let inst = install("lib-open");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        assert_eq!(handler.root_type_name(), "MYP");
+        assert_eq!(handler.root_count(), FILES);
+        assert_eq!(handler.config.game_type, crate::GameType::OldRepublic);
+        assert_eq!(handler.open_file_by_name(&unnamed()).unwrap(), UNNAMED_BODY);
+    }
+
+    #[test]
+    fn an_old_republic_install_is_detected() {
+        let inst = install("lib-detect");
+        assert_eq!(
+            CascConfig::detect_products(&inst.root),
+            vec!["swtor".to_owned()]
+        );
+    }
+
+    /// The archives hold hashes, not names, so a file nobody has named is
+    /// listed under its archive by its hash.
+    #[test]
+    fn every_file_is_in_the_tree_without_a_listfile() {
+        let inst = install("lib-tree");
+        let mut handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        assert!(handler.has_builtin_paths());
+        handler.load_builtin_paths();
+        assert_eq!(handler.filename_count(), FILES);
+        assert!(handler.file_exists_by_name("swtor_main_gfx_1/0123456789abcdef"));
+    }
+
+    /// The install's manifests name its models and their materials, and
+    /// the materials name their textures.  Those files are listed where
+    /// the game keeps them, not under their archive.
+    #[test]
+    fn a_file_the_install_names_is_listed_by_its_path() {
+        let inst = install("lib-named");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        for path in [NAMED_PATH, MATERIAL_PATH, TEXTURE_PATH] {
+            let listed = path.trim_start_matches('/');
+            assert!(handler.file_exists_by_name(listed), "{listed}");
+        }
+        let texture = TEXTURE_PATH.trim_start_matches('/');
+        let ckey = handler.resolve_hash(jenkins96(texture)).unwrap();
+        assert_eq!(handler.open_by_ckey(&ckey).unwrap(), TEXTURE_BODY);
+        let paths: Vec<String> = handler
+            .root
+            .builtin_paths()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            paths.iter().filter(|p| p.starts_with(ARCHIVES[0])).count(),
+            0,
+            "every file of the first archive has a name: {paths:?}"
+        );
+        assert_eq!(
+            paths.iter().filter(|p| p.starts_with(ARCHIVES[1])).count(),
+            2
+        );
+    }
+
+    /// A model names its materials and they name their textures by the
+    /// path the game asks for.  Such a path reads whether or not the tree
+    /// lists it.
+    #[test]
+    fn a_file_reads_by_the_path_the_game_asks_for() {
+        let inst = install("lib-path");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        assert_eq!(handler.open_file_by_name(NAMED_PATH).unwrap(), NAMED_BODY);
+        let bare = NAMED_PATH.trim_start_matches('/');
+        assert_eq!(handler.open_file_by_name(bare).unwrap(), NAMED_BODY);
+        let upper = NAMED_PATH.to_uppercase();
+        assert_eq!(handler.open_file_by_name(&upper).unwrap(), NAMED_BODY);
+    }
+
+    #[test]
+    fn a_path_no_archive_holds_is_not_found() {
+        let inst = install("lib-missing-path");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        for path in ["/resources/nothing.gr2", "../../etc/passwd", ""] {
+            assert!(
+                matches!(
+                    handler.open_file_by_name(path),
+                    Err(CascError::FileNotFound(_))
+                ),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_republic_files_load_on_a_background_thread() {
+        let inst = install("lib-bg");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        let ckey = handler.resolve_hash(jenkins96(&unnamed())).unwrap();
+        let load = handler.prepare_load(&ckey).unwrap();
+        let bytes = std::thread::spawn(move || load.execute()).join().unwrap();
+        assert_eq!(bytes.unwrap(), UNNAMED_BODY);
+    }
+
+    #[test]
+    fn an_archive_that_goes_missing_is_an_io_error() {
+        let inst = install("lib-gone");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        // The archive is held open, so cut it short where it lies.
+        let path = inst
+            .root
+            .join("Assets")
+            .join(format!("{}.tor", ARCHIVES[1]));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(8)
+            .unwrap();
+        assert!(handler.open_file_by_name(&unnamed()).is_err());
     }
 }
 
