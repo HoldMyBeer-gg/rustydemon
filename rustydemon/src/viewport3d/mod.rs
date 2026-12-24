@@ -1152,7 +1152,7 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
         let mn = Vec3::from(self.mesh.bbox_min);
         let mx = Vec3::from(self.mesh.bbox_max);
         let bbox_center = (mn + mx) * 0.5;
-        let extent = (mx - mn).length().max(1.0);
+        let extent = framing_extent(self.mesh.bbox_min, self.mesh.bbox_max);
 
         let cam = res.cached.as_ref().map(|c| c.camera).unwrap_or_default();
         let radius = extent * cam.distance_mul;
@@ -1556,5 +1556,56 @@ mod tests {
         assert_eq!(alpha_mode(Blend::AlphaKey), 1.0);
         assert_eq!(alpha_mode(Blend::Alpha), 2.0);
         assert_eq!(alpha_mode(Blend::AddAlpha), 2.0);
+    }
+}
+
+/// A model smaller than this is framed as one with no size at all.
+const MIN_EXTENT: f32 = 1e-4;
+
+/// The size a model is framed by: the diagonal of its bounding box.  The
+/// camera's distance and clip planes are multiples of it, so a box with no
+/// size, or one that is not a number, is framed as a unit across.
+fn framing_extent(min: [f32; 3], max: [f32; 3]) -> f32 {
+    let extent = (Vec3::from(max) - Vec3::from(min)).length();
+    if extent.is_finite() && extent >= MIN_EXTENT {
+        extent
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::framing_extent;
+
+    /// A head of Star Wars: The Old Republic is two hundredths of a unit
+    /// across.  Framed as if it were a unit, it is a speck.
+    #[test]
+    fn a_small_model_is_framed_by_its_own_size() {
+        let extent = framing_extent([0.0, 0.0, 0.16], [0.02, 0.02, 0.18]);
+        assert!((extent - 0.034_641).abs() < 1e-5, "{extent}");
+    }
+
+    #[test]
+    fn a_large_model_is_framed_by_its_own_size() {
+        assert_eq!(framing_extent([0.0; 3], [300.0, 400.0, 0.0]), 500.0);
+    }
+
+    /// The camera's distance and clip planes are multiples of this, so it
+    /// is never zero and never not a number.
+    #[test]
+    fn a_model_with_no_size_still_gets_a_camera() {
+        for (min, max) in [
+            ([1.0; 3], [1.0; 3]),
+            ([f32::MAX; 3], [f32::MIN; 3]),
+            ([f32::NAN; 3], [1.0; 3]),
+            ([f32::NEG_INFINITY; 3], [f32::INFINITY; 3]),
+        ] {
+            let extent = framing_extent(min, max);
+            assert!(
+                extent.is_finite() && extent > 0.0,
+                "{min:?} {max:?}: {extent}"
+            );
+        }
     }
 }
