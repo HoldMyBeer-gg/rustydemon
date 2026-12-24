@@ -175,12 +175,14 @@ struct Armour<'a> {
 
 /// What the window shows.  Returns what was asked for in its rows.
 ///
-/// `wow` is the character and armour rows.  Races and armour sets are
-/// World of Warcraft's, so another game's model is shown without them.
+/// `who` is the character row.  Races are World of Warcraft's, so another
+/// game's model is shown without it.  `armour` is the armour row, for a
+/// model that can be dressed.
 fn body(
     ui: &mut egui::Ui,
     mesh: Option<Arc<Mesh3dCpu>>,
-    wow: Option<(Character<'_>, Armour<'_>)>,
+    who: Option<Character<'_>>,
+    armour: Option<Armour<'_>>,
 ) -> Asked {
     let frame = egui::Frame::central_panel(ui.style()).fill(rd::BG_APP);
     frame
@@ -194,15 +196,12 @@ fn body(
                     close |= ui.button(CLOSE).clicked();
                 });
             });
-            let (open, row) = match wow {
-                Some((who, row)) => (character(ui, who), Some(row)),
-                None => (None, None),
-            };
-            let nothing = if row.is_some() { NOTHING } else { NO_MODEL };
+            let nothing = if who.is_some() { NOTHING } else { NO_MODEL };
+            let open = who.and_then(|who| character(ui, who));
             let dress = match mesh {
                 Some(mesh) => {
-                    let dress = row.and_then(|row| {
-                        armour(ui, row.typed, row.suggestions, row.wearing, row.problem)
+                    let dress = armour.and_then(|row| {
+                        self::armour(ui, row.typed, row.suggestions, row.wearing, row.problem)
                     });
                     ui.label(egui::RichText::new(HINT).color(rd::FG_MUTED));
                     let size = ui.available_size().max(egui::Vec2::splat(64.0));
@@ -244,6 +243,17 @@ pub fn is_wow(app: &CascExplorerApp) -> bool {
             .is_some_and(|h| h.config.game_type == rustydemon_lib::GameType::WorldOfWarcraft)
 }
 
+/// Whether the selected model can be dressed: a character body.
+fn wearable(preview: Option<&PreviewOutput>) -> bool {
+    preview.is_some_and(|p| p.wearable)
+}
+
+/// Whether the armour row is shown.  Armour sets are World of Warcraft's,
+/// and they go on a character body: a creature has nothing to wear them on.
+fn offers_armour(wow: bool, wearable: bool) -> bool {
+    wow && wearable
+}
+
 /// Whether the window may stay open.  Outside World of Warcraft it is only
 /// a bigger view of the selected model, so it needs one.
 fn may_stay_open(wow: bool, has_model: bool) -> bool {
@@ -255,12 +265,10 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
     if !app.model_window_open {
         return;
     }
-    let mesh = app
-        .selected
-        .as_ref()
-        .and_then(|s| s.preview.as_ref())
-        .and_then(mesh_of);
+    let preview = app.selected.as_ref().and_then(|s| s.preview.as_ref());
+    let mesh = preview.and_then(mesh_of);
     let wow = is_wow(app);
+    let dressing = offers_armour(wow, wearable(preview));
     if !may_stay_open(wow, mesh.is_some()) {
         app.model_window_open = false;
         return;
@@ -326,7 +334,12 @@ pub fn show(ctx: &egui::Context, app: &mut CascExplorerApp) {
             suggestions: &bodies,
             problem: body_problem.as_deref(),
         };
-        let asked = body(ui, mesh.clone(), wow.then_some((who, row)));
+        let asked = body(
+            ui,
+            mesh.clone(),
+            wow.then_some(who),
+            dressing.then_some(row),
+        );
         (asked, ui.input(|i| i.viewport().close_requested()))
     });
     app.body_query = who;
@@ -421,11 +434,64 @@ mod tests {
             body(
                 ui,
                 Some(triangle()),
-                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
+                Some(nobody(&mut String::new())),
+                Some(no_armour(&mut String::new())),
             );
         });
         assert!(canvas);
         assert!(words.contains(&HINT.to_string()), "{words:?}");
+    }
+
+    fn has_box(nodes: &[egui::accesskit::Node], name: &str) -> bool {
+        nodes
+            .iter()
+            .any(|n| n.role() == Role::TextInput && n.label() == Some(name))
+    }
+
+    /// Armour sets dress a character body.  A creature, a weapon or a tree
+    /// has nothing to put them on, so its window does not offer them.
+    #[test]
+    fn a_model_that_wears_nothing_is_shown_without_the_armour_row() {
+        let nodes = nodes(|ui| {
+            body(ui, Some(triangle()), Some(nobody(&mut String::new())), None);
+        });
+        assert!(nodes.iter().any(|n| n.role() == Role::Canvas));
+        assert!(
+            has_box(&nodes, BODY_SEARCH),
+            "a character can still be asked for"
+        );
+        assert!(!has_box(&nodes, SEARCH));
+    }
+
+    #[test]
+    fn a_character_is_shown_with_the_armour_row() {
+        let nodes = nodes(|ui| {
+            body(
+                ui,
+                Some(triangle()),
+                Some(nobody(&mut String::new())),
+                Some(no_armour(&mut String::new())),
+            );
+        });
+        assert!(has_box(&nodes, BODY_SEARCH));
+        assert!(has_box(&nodes, SEARCH));
+    }
+
+    #[test]
+    fn only_a_character_of_world_of_warcraft_is_offered_armour() {
+        assert!(offers_armour(true, true));
+        assert!(!offers_armour(true, false), "a creature");
+        assert!(!offers_armour(false, true), "another game");
+        assert!(!offers_armour(false, false));
+    }
+
+    #[test]
+    fn a_preview_says_whether_its_model_can_be_dressed() {
+        let mut preview = PreviewOutput::new();
+        assert!(!wearable(Some(&preview)), "nothing says so by default");
+        preview.wearable = true;
+        assert!(wearable(Some(&preview)));
+        assert!(!wearable(None), "nothing selected");
     }
 
     fn nobody(typed: &mut String) -> Character<'_> {
@@ -480,7 +546,8 @@ mod tests {
             body(
                 ui,
                 None,
-                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
+                Some(nobody(&mut String::new())),
+                Some(no_armour(&mut String::new())),
             );
         });
         assert!(nodes
@@ -569,7 +636,8 @@ mod tests {
             body(
                 ui,
                 None,
-                Some((nobody(&mut String::new()), no_armour(&mut String::new()))),
+                Some(nobody(&mut String::new())),
+                Some(no_armour(&mut String::new())),
             );
         });
         assert!(!canvas);
@@ -579,7 +647,7 @@ mod tests {
     #[test]
     fn a_model_of_another_game_gets_no_character_or_armour_rows() {
         let nodes = nodes(|ui| {
-            body(ui, Some(triangle()), None);
+            body(ui, Some(triangle()), None, None);
         });
         assert!(nodes.iter().any(|n| n.role() == Role::Canvas));
         assert!(
@@ -591,7 +659,7 @@ mod tests {
     #[test]
     fn with_no_model_another_game_is_not_told_to_type_a_race() {
         let (_, words) = drawn(|ui| {
-            body(ui, None, None);
+            body(ui, None, None, None);
         });
         assert!(!words.contains(&NOTHING.to_string()), "{words:?}");
         assert!(words.contains(&NO_MODEL.to_string()), "{words:?}");
@@ -602,7 +670,7 @@ mod tests {
     #[test]
     fn the_window_has_a_close_button() {
         let (_, words) = drawn(|ui| {
-            body(ui, Some(triangle()), None);
+            body(ui, Some(triangle()), None, None);
         });
         assert!(words.contains(&CLOSE.to_string()), "{words:?}");
     }
@@ -614,7 +682,7 @@ mod tests {
     fn the_close_button_is_at_the_top_and_the_model_fills_the_rest() {
         use crate::ui::a11y::testing::{bounds_of, nodes_sized};
         let nodes = nodes_sized([900.0, 900.0], |ui| {
-            body(ui, Some(triangle()), None);
+            body(ui, Some(triangle()), None, None);
         });
         let close = bounds_of(&nodes, CLOSE);
         assert!(close.y0 < 60.0, "Close is at y {}", close.y0);
@@ -646,7 +714,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            close = body(ui, None, None).close;
+            close = body(ui, None, None, None).close;
         });
         out.textures_delta.clear();
         assert!(close);

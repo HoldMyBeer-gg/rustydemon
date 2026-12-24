@@ -595,6 +595,7 @@ impl PreviewPlugin for M2Preview {
 
         let batch_count = mesh.batches.len();
         out.mesh3d = Some(mesh);
+        out.wearable = character;
 
         // Debug: show texture_unit → texture mapping.
         text.push_str("\n\nTexture unit mapping:");
