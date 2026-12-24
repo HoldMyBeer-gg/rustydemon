@@ -11,6 +11,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 rustydemon = { path = "../rustydemon" }
 rustydemon-blp2 = { path = "../rustydemon-blp2" }
+rustydemon-frostbite = { path = "../rustydemon-frostbite" }
 rustydemon-gawb = { path = "../rustydemon-gawb" }
 rustydemon-gr2 = { path = "../rustydemon-gr2" }
 rustydemon-lib = { path = "../rustydemon-lib" }
@@ -120,6 +121,55 @@ bench = false
 [[bin]]
 name = "encoding"
 path = "fuzz_targets/encoding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_blocks"
+path = "fuzz_targets/frostbite_blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_cat"
+path = "fuzz_targets/frostbite_cat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_db"
+path = "fuzz_targets/frostbite_db.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_delta"
+path = "fuzz_targets/frostbite_delta.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_ebx"
+path = "fuzz_targets/frostbite_ebx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_mesh"
+path = "fuzz_targets/frostbite_mesh.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frostbite_texture"
+path = "fuzz_targets/frostbite_texture.rs"
 test = false
 doc = false
 bench = false
