@@ -10,6 +10,7 @@ pub mod frostbite;
 pub mod install;
 pub mod mndx;
 pub mod mpk;
+pub mod myp;
 pub mod s1;
 pub mod tvfs;
 pub mod wow;

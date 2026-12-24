@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::*;
-use crate::tests::{archive, made, text, three_files};
+use crate::fixture::{archive, made, text, three_files};
 use crate::MAX_FILES;
 
 /// A folder under the system's temporary one, removed when dropped.

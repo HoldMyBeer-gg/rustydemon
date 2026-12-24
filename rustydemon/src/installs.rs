@@ -136,11 +136,13 @@ pub fn game_dirs(places: &[Place]) -> Vec<PathBuf> {
 }
 
 /// Whether `dir` is a game install: a `.build.info`, the `.build.config`
-/// that is all a Steam static container has, or a Frostbite `Data/` folder.
+/// that is all a Steam static container has, a Frostbite `Data/` folder, or
+/// the `Assets/` archives of Star Wars: The Old Republic.
 fn is_game(dir: &Path) -> bool {
     dir.join(".build.info").exists()
         || rustydemon_lib::CascConfig::static_build_config(dir).is_some()
         || rustydemon_lib::CascConfig::is_frostbite(dir)
+        || rustydemon_lib::CascConfig::is_swtor(dir)
 }
 
 fn look(place: &Place, found: &mut Vec<PathBuf>) {
@@ -225,6 +227,7 @@ const PRODUCT_NAMES: &[(&str, &str)] = &[
     ("zeus", "Call of Duty: MW"),
     ("gryphon", "Call of Duty: BO6"),
     ("dai", "Dragon Age: Inquisition"),
+    ("swtor", "Star Wars: The Old Republic"),
 ];
 
 /// A search for installs running on its own thread.  Looking can stall for
@@ -466,6 +469,26 @@ mod tests {
 
     /// A Frostbite game has no build files at all: a catalogue beside a
     /// layout table under `Data/` is what marks it.
+    #[test]
+    fn finds_an_old_republic_install() {
+        let s = Scratch::new("swtor");
+        let common = s.0.join("Steam/steamapps/common");
+        let swtor = common.join("Star Wars - The Old Republic");
+        std::fs::create_dir_all(swtor.join("Assets")).unwrap();
+        std::fs::write(swtor.join("Assets/swtor_main_gfx_1.tor"), b"MYP\0rest").unwrap();
+        // A folder with an Assets folder of something else is no install.
+        let other = common.join("Some Other Game");
+        std::fs::create_dir_all(other.join("Assets")).unwrap();
+        std::fs::write(other.join("Assets/level.tor"), b"not an archive").unwrap();
+        std::fs::write(other.join("Assets/data.bin"), b"MYP\0rest").unwrap();
+        let found = game_dirs(&[Place::Steam(s.0.join("Steam"))]);
+        assert_eq!(found, vec![swtor.clone()]);
+        assert_eq!(
+            labelled(found),
+            [("Star Wars: The Old Republic [Steam]".to_owned(), swtor)]
+        );
+    }
+
     #[test]
     fn finds_a_frostbite_install() {
         let s = Scratch::new("frostbite");

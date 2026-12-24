@@ -49,6 +49,10 @@ use std::{
     path::Path,
 };
 
+// Lays out bytes of its own making and reads no file.
+#[cfg(any(test, feature = "fixture"))]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+pub mod fixture;
 mod install;
 #[cfg(test)]
 mod tests;

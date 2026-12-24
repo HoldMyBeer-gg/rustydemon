@@ -14,3 +14,7 @@ categories           = ["parser-implementations", "game-development"]
 thiserror = "2"
 flate2    = "1"
 ruzstd    = "0.9"
+
+[features]
+# Builds `fixture`, made-up archives and a made-up install for tests.
+fixture = []
