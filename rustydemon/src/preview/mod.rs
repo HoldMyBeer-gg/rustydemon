@@ -39,6 +39,7 @@ mod frostbite_mesh_tests;
 pub mod frostbite_tex;
 #[cfg(test)]
 mod frostbite_tex_tests;
+mod gawb;
 pub mod gear;
 pub mod geosets;
 pub mod gltf;
@@ -318,6 +319,8 @@ pub enum Family {
     Messiah,
     /// Dragon Age: Inquisition's engine.
     Frostbite,
+    /// Star Wars: The Old Republic.
+    OldRepublic,
 }
 
 impl Family {
@@ -325,6 +328,7 @@ impl Family {
         match game {
             rustydemon_lib::GameType::Anbs => Family::Messiah,
             rustydemon_lib::GameType::DragonAgeInquisition => Family::Frostbite,
+            rustydemon_lib::GameType::OldRepublic => Family::OldRepublic,
             _ => Family::Blizzard,
         }
     }
@@ -403,6 +407,7 @@ pub fn registry() -> Vec<Box<dyn PreviewPlugin>> {
         // Dragon Age: Inquisition, by the extension its listing gives.
         Box::new(frostbite_tex::FrostbiteTexturePreview),
         Box::new(frostbite_mesh::FrostbiteMeshPreview),
+        Box::new(gawb::GawbPreview),
         Box::new(adt::AdtPreview),
         Box::new(pow::PowPreview),
         Box::new(vid::VidPreview),

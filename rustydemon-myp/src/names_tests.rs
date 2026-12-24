@@ -296,3 +296,173 @@ fn a_real_install_names_thousands_of_files() {
     );
     assert!(held > 10_000, "{held}");
 }
+
+// ── One input of a material ─────────────────────────────────────────────────
+
+#[test]
+fn a_material_gives_the_texture_of_one_input() {
+    assert_eq!(
+        material_texture(GARMENT.as_bytes(), "DiffuseMap").as_deref(),
+        Some("/resources/art/dynamic/outfit/texture/___psd/chest_a02c01_u_d.dds")
+    );
+    assert_eq!(
+        material_texture(GARMENT.as_bytes(), "palettemap").as_deref(),
+        Some("/resources/art/dynamic/outfit/texture/chest_a02c01_u_h.dds")
+    );
+}
+
+#[test]
+fn an_input_that_is_not_a_texture_or_not_there_gives_none() {
+    for semantic in ["palette1", "Empty", "FlagValue", "GlossMap", ""] {
+        assert_eq!(
+            material_texture(GARMENT.as_bytes(), semantic),
+            None,
+            "{semantic}"
+        );
+    }
+    assert_eq!(material_texture(b"", "DiffuseMap"), None);
+    assert_eq!(material_texture(&[0xFF; 64], "DiffuseMap"), None);
+}
+
+#[test]
+fn an_input_cut_short_or_climbing_out_gives_none() {
+    for bad in [
+        "<input><semantic>DiffuseMap</semantic><value>art\\a\\b_d",
+        "<input><semantic>DiffuseMap</semantic>",
+        "<input><semantic>DiffuseMap",
+        "<input><semantic>DiffuseMap</semantic><value>..\\..\\secret</value></input>",
+        "<input><semantic>DiffuseMap</semantic><value>C:\\secret\\a</value></input>",
+        "<input><value>art\\a\\b_d</value></input>",
+    ] {
+        assert_eq!(
+            material_texture(bad.as_bytes(), "DiffuseMap"),
+            None,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_first_input_of_a_name_is_the_one_used() {
+    let text = "<input><semantic>DiffuseMap</semantic><value>art\\a\\one</value></input>\
+                <input><semantic>DiffuseMap</semantic><value>art\\a\\two</value></input>";
+    assert_eq!(
+        material_texture(text.as_bytes(), "DiffuseMap").as_deref(),
+        Some("/resources/art/a/one.dds")
+    );
+}
+
+#[test]
+fn a_material_is_kept_with_the_shaders() {
+    assert_eq!(
+        material_path("Hair_Crab_A01").as_deref(),
+        Some("/resources/art/shaders/materials/hair_crab_a01.mat")
+    );
+    for bad in ["", "../../x", "a/b", "a\\b", "C:x", &"m".repeat(600)] {
+        assert_eq!(material_path(bad), None, "{bad:?}");
+    }
+}
+
+// ── What a model wears ──────────────────────────────────────────────────────
+
+const ARMOR: &str = "/resources/art/dynamic/chest/model/chest_armor01_bfn_archetype.gr2";
+
+#[test]
+fn a_manifest_gives_the_materials_of_the_asset_a_model_belongs_to() {
+    assert_eq!(
+        manifest_materials(CHEST.as_bytes(), ARMOR),
+        [
+            "/resources/art/shaders/materials/chest_armor01_c01_u.mat",
+            "/resources/art/shaders/materials/chest_armor01_c04_f.mat",
+            "/resources/art/shaders/materials/chest_armor01_c04_m.mat",
+            "/resources/art/shaders/materials/chest_armor01_c04_u.mat",
+        ],
+        "its materials in order, without the overrides inside them"
+    );
+}
+
+#[test]
+fn an_attachment_wears_what_its_asset_wears() {
+    let shoulder = "/resources/art/dynamic/chest/model/chest_armor01_bmn_shld.gr2";
+    assert_eq!(manifest_materials(CHEST.as_bytes(), shoulder).len(), 4);
+}
+
+#[test]
+fn a_model_is_found_however_its_path_is_spelled() {
+    for spelled in [
+        "resources/art/dynamic/chest/model/chest_armor01_bfn_archetype.gr2",
+        "/art/dynamic/chest/model/chest_armor01_bfn_archetype.gr2",
+        "/RESOURCES/ART/Dynamic/Chest/Model/Chest_Armor01_BFN_Archetype.GR2",
+        "resources\\art\\dynamic\\chest\\model\\chest_armor01_bfn_archetype.gr2",
+    ] {
+        assert_eq!(
+            manifest_materials(CHEST.as_bytes(), spelled).len(),
+            4,
+            "{spelled}"
+        );
+    }
+}
+
+#[test]
+fn a_model_no_asset_names_wears_nothing() {
+    for model in [
+        "/resources/art/dynamic/chest/model/chest_armor01_bma_archetype.gr2",
+        "/resources/art/dynamic/chest/model/other.gr2",
+        "swtor_main_art_dynamic_chest_1/0123456789abcdef",
+        "../../etc/passwd",
+        "",
+    ] {
+        assert!(
+            manifest_materials(CHEST.as_bytes(), model).is_empty(),
+            "{model:?}"
+        );
+    }
+    assert!(manifest_materials(b"", ARMOR).is_empty());
+    assert!(manifest_materials(&[0xFF; 64], ARMOR).is_empty());
+    assert!(
+        manifest_materials(b"<Asset><BaseFile>/art/dynamic/chest/model/chest_", ARMOR).is_empty()
+    );
+}
+
+#[test]
+fn an_asset_cannot_name_materials_without_end() {
+    let mut text = String::from("<Asset><BaseFile>/art/a.gr2</BaseFile>");
+    for i in 0..5_000 {
+        text.push_str(&format!(
+            "<Material id=\"{i}\" filename=\"/art/m{i}_[gen].mat\" />"
+        ));
+    }
+    let found = manifest_materials(text.as_bytes(), "/resources/art/a.gr2");
+    assert_eq!(found.len(), MAX_MATERIALS_PER_ASSET);
+
+    let mut text = String::from("<Asset>");
+    for i in 0..50_000 {
+        text.push_str(&format!(
+            "<BaseFile>/art/b{i}_[bt].gr2</BaseFile><Bodytype>t{i}</Bodytype>"
+        ));
+    }
+    text.push_str("<Material filename=\"/art/m.mat\" /></Asset>");
+    let _ = manifest_materials(text.as_bytes(), "/resources/art/zz.gr2");
+}
+
+#[test]
+fn the_kind_of_art_is_read_off_a_models_path() {
+    assert_eq!(
+        slot_of("resources/art/dynamic/hair/model/hair_bfn_lana_a01.gr2"),
+        Some("hair")
+    );
+    assert_eq!(
+        slot_of("/Resources/Art/Dynamic/chest/model/x.gr2"),
+        Some("chest")
+    );
+    for none in [
+        "swtor_main_art_dynamic_hair_1/0123456789abcdef",
+        "resources/art/dynamic/",
+        "resources/art/dynamic/../model/x.gr2",
+        "resources/art/dynamic/a b/x.gr2",
+        "resources/art/dynamic/hair",
+        "",
+    ] {
+        assert_eq!(slot_of(none), None, "{none:?}");
+    }
+}

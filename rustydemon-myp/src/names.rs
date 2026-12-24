@@ -163,9 +163,87 @@ pub(crate) fn manifest_paths_capped(text: &[u8], max: usize) -> Vec<String> {
     out
 }
 
+/// The most materials taken from one asset.
+pub const MAX_MATERIALS_PER_ASSET: usize = 64;
+/// The most model names one asset is spelled out into while looking for
+/// the asset a model belongs to.
+const MAX_MODELS_PER_ASSET: usize = 4_096;
+
+/// The kind of art a model is, read off its path: `hair` for
+/// `/resources/art/dynamic/hair/model/x.gr2`.  [`manifest_path`] of it is
+/// the manifest that names the model.
+pub fn slot_of(path: &str) -> Option<&str> {
+    const UNDER: &str = "art/dynamic/";
+    let at = path.to_ascii_lowercase().find(UNDER)?;
+    let rest = path.get(at.checked_add(UNDER.len())?..)?;
+    let (slot, _) = rest.split_once(['/', '\\'])?;
+    is_word(slot).then_some(slot)
+}
+
+/// The `filename` of each `<tag ...>` in an asset.
+fn filenames<'a>(asset: &'a str, tag: &'a str) -> impl Iterator<Item = &'a str> {
+    between(asset, tag, ">").filter_map(|inside| between(inside, "filename=\"", "\"").next())
+}
+
+/// The materials of the asset a model belongs to, as its manifest lists
+/// them: the first is the look the asset starts with.  `model` is the
+/// model's path, or that of one of the asset's attachments, with or
+/// without `/resources`.  Empty when no asset names the model.
+pub fn manifest_materials(text: &[u8], model: &str) -> Vec<String> {
+    let Some(want) = resource_path(model) else {
+        return Vec::new();
+    };
+    let want = match want.strip_prefix("/resources/resources/") {
+        Some(rest) => format!("/resources/{rest}"),
+        None => want,
+    };
+    let text = String::from_utf8_lossy(text);
+    for asset in text.split("<Asset>").skip(1) {
+        let types: Vec<&str> = between(asset, "<Bodytype>", "</Bodytype>")
+            .map(str::trim)
+            .filter(|t| is_word(t))
+            .take(MAX_BODY_TYPES)
+            .collect();
+        let mut models = Vec::new();
+        let named =
+            between(asset, "<BaseFile>", "</BaseFile>").chain(filenames(asset, "<Attachment "));
+        for value in named {
+            if !expand(value, &types, &mut models, MAX_MODELS_PER_ASSET) {
+                break;
+            }
+        }
+        if !models.contains(&want) {
+            continue;
+        }
+        let mut materials = Vec::new();
+        for value in filenames(asset, "<Material ") {
+            if !expand(value, &types, &mut materials, MAX_MATERIALS_PER_ASSET) {
+                break;
+            }
+        }
+        return materials;
+    }
+    Vec::new()
+}
+
 /// The texture paths a material names, as the game asks for them.
 pub fn material_paths(text: &[u8]) -> Vec<String> {
     material_paths_capped(text, MAX_NAMES_PER_FILE)
+}
+
+/// The path of the texture a material's `<value>` names, or `None` when
+/// the value is not a texture's: a colour or a number has no folder.
+fn texture_path(value: &str) -> Option<String> {
+    if !value.contains(['/', '\\']) {
+        return None;
+    }
+    let path = resource_path(value)?;
+    let has_extension = path.rsplit('/').next().is_some_and(|f| f.contains('.'));
+    Some(if has_extension {
+        path
+    } else {
+        format!("{path}.dds")
+    })
 }
 
 /// [`material_paths`], stopping at `max` names.
@@ -173,23 +251,33 @@ pub(crate) fn material_paths_capped(text: &[u8], max: usize) -> Vec<String> {
     let text = String::from_utf8_lossy(text);
     let mut out = Vec::new();
     for value in between(&text, "<value>", "</value>") {
-        // A colour or a number is a value too; a texture's has a folder.
-        if !value.contains(['/', '\\']) {
-            continue;
-        }
-        let path = resource_path(value).map(|path| {
-            let has_extension = path.rsplit('/').next().is_some_and(|f| f.contains('.'));
-            if has_extension {
-                path
-            } else {
-                format!("{path}.dds")
-            }
-        });
-        if !push(&mut out, max, path) {
+        if !push(&mut out, max, texture_path(value)) {
             break;
         }
     }
     out
+}
+
+/// The texture one input of a material names, such as `DiffuseMap`, as
+/// the game asks for it.  The first input of that name is the one used.
+pub fn material_texture(text: &[u8], semantic: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(text);
+    let input = between(&text, "<input>", "</input>").find(|input| {
+        between(input, "<semantic>", "</semantic>")
+            .next()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(semantic))
+    })?;
+    let path = texture_path(between(input, "<value>", "</value>").next()?);
+    path
+}
+
+/// Where the material a model names is kept.  `None` for a name that is
+/// not one plain word.
+pub fn material_path(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return None;
+    }
+    resource_path(&format!("art/shaders/materials/{name}.mat"))
 }
 
 impl Install {

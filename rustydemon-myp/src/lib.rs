@@ -60,8 +60,9 @@ mod tests;
 
 pub use install::{is_install, Install, InstallFile, MAX_ARCHIVES};
 pub use names::{
-    manifest_path, manifest_paths, material_paths, MANIFEST_SLOTS, MAX_NAMES, MAX_NAMES_PER_FILE,
-    MAX_NAME_LEN,
+    manifest_materials, manifest_path, manifest_paths, material_path, material_paths,
+    material_texture, slot_of, MANIFEST_SLOTS, MAX_MATERIALS_PER_ASSET, MAX_NAMES,
+    MAX_NAMES_PER_FILE, MAX_NAME_LEN,
 };
 
 /// Errors from reading a MYP archive.
