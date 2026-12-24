@@ -523,7 +523,10 @@ impl CascHandler {
     /// `Assets` folder.
     fn finish_myp(base_path: &std::path::Path) -> Result<Self, CascError> {
         let install = rustydemon_myp::Install::open(base_path).map_err(myp_error)?;
-        let (store, root) = root::myp::MypStore::new(install, &[]);
+        // The install's own manifests and materials name a share of its
+        // files; the rest are listed by hash.
+        let names = install.known_paths();
+        let (store, root) = root::myp::MypStore::new(install, &names);
         Ok(CascHandler {
             config: CascConfig::for_swtor(base_path),
             encoding: None,
@@ -1915,7 +1918,8 @@ mod frostbite_tests {
 #[cfg(test)]
 mod myp_tests {
     use rustydemon_myp::fixture::{
-        install, ARCHIVES, NAMED_BODY, NAMED_PATH, UNNAMED_BODY, UNNAMED_HASH,
+        install, ARCHIVES, FILES, MATERIAL_PATH, NAMED_BODY, NAMED_PATH, TEXTURE_BODY,
+        TEXTURE_PATH, UNNAMED_BODY, UNNAMED_HASH,
     };
 
     use super::*;
@@ -1929,7 +1933,7 @@ mod myp_tests {
         let inst = install("lib-open");
         let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
         assert_eq!(handler.root_type_name(), "MYP");
-        assert_eq!(handler.root_count(), 3);
+        assert_eq!(handler.root_count(), FILES);
         assert_eq!(handler.config.game_type, crate::GameType::OldRepublic);
         assert_eq!(handler.open_file_by_name(&unnamed()).unwrap(), UNNAMED_BODY);
     }
@@ -1951,8 +1955,39 @@ mod myp_tests {
         let mut handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
         assert!(handler.has_builtin_paths());
         handler.load_builtin_paths();
-        assert_eq!(handler.filename_count(), 3);
+        assert_eq!(handler.filename_count(), FILES);
         assert!(handler.file_exists_by_name("swtor_main_gfx_1/0123456789abcdef"));
+    }
+
+    /// The install's manifests name its models and their materials, and
+    /// the materials name their textures.  Those files are listed where
+    /// the game keeps them, not under their archive.
+    #[test]
+    fn a_file_the_install_names_is_listed_by_its_path() {
+        let inst = install("lib-named");
+        let handler = CascHandler::open_local(&inst.root, "swtor").unwrap();
+        for path in [NAMED_PATH, MATERIAL_PATH, TEXTURE_PATH] {
+            let listed = path.trim_start_matches('/');
+            assert!(handler.file_exists_by_name(listed), "{listed}");
+        }
+        let texture = TEXTURE_PATH.trim_start_matches('/');
+        let ckey = handler.resolve_hash(jenkins96(texture)).unwrap();
+        assert_eq!(handler.open_by_ckey(&ckey).unwrap(), TEXTURE_BODY);
+        let paths: Vec<String> = handler
+            .root
+            .builtin_paths()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            paths.iter().filter(|p| p.starts_with(ARCHIVES[0])).count(),
+            0,
+            "every file of the first archive has a name: {paths:?}"
+        );
+        assert_eq!(
+            paths.iter().filter(|p| p.starts_with(ARCHIVES[1])).count(),
+            2
+        );
     }
 
     /// A model names its materials and they name their textures by the

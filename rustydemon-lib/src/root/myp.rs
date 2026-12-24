@@ -182,7 +182,7 @@ impl RootHandler for MypRootHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustydemon_myp::fixture::{install, ARCHIVES, NAMED_BODY, NAMED_PATH, UNNAMED_HASH};
+    use rustydemon_myp::fixture::{install, ARCHIVES, FILES, NAMED_BODY, NAMED_PATH, UNNAMED_HASH};
 
     #[test]
     fn keys_round_trip() {
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn with_no_names_every_file_is_listed_by_hash() {
         let listed = paths(&[]);
-        assert_eq!(listed.len(), 3);
+        assert_eq!(listed.len(), FILES);
         assert!(listed.contains(&unnamed_path(ARCHIVES[1], UNNAMED_HASH)));
         assert!(listed.iter().all(|p| !p.starts_with("resources")));
     }
@@ -219,14 +219,15 @@ mod tests {
     #[test]
     fn a_known_name_puts_its_file_where_the_game_keeps_it() {
         let listed = paths(&[NAMED_PATH.to_owned(), "/resources/not/here.gr2".to_owned()]);
-        assert_eq!(listed.len(), 3, "a name with no file lists nothing");
+        assert_eq!(listed.len(), FILES, "a name with no file lists nothing");
         assert!(
             listed.contains(&NAMED_PATH.trim_start_matches('/').to_owned()),
             "{listed:?}"
         );
-        assert!(
-            !listed.iter().any(|p| p.starts_with(ARCHIVES[0])),
-            "{listed:?}"
+        assert_eq!(
+            listed.iter().filter(|p| p.starts_with(ARCHIVES[0])).count(),
+            3,
+            "the three nobody named stay by hash: {listed:?}"
         );
     }
 

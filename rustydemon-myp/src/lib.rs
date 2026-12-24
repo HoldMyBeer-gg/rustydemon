@@ -54,10 +54,15 @@ use std::{
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod fixture;
 mod install;
+mod names;
 #[cfg(test)]
 mod tests;
 
 pub use install::{is_install, Install, InstallFile, MAX_ARCHIVES};
+pub use names::{
+    manifest_path, manifest_paths, material_paths, MANIFEST_SLOTS, MAX_NAMES, MAX_NAMES_PER_FILE,
+    MAX_NAME_LEN,
+};
 
 /// Errors from reading a MYP archive.
 #[derive(Debug, thiserror::Error)]
