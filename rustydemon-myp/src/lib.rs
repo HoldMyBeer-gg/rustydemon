@@ -49,8 +49,11 @@ use std::{
     path::Path,
 };
 
+mod install;
 #[cfg(test)]
 mod tests;
+
+pub use install::{is_install, Install, InstallFile, MAX_ARCHIVES};
 
 /// Errors from reading a MYP archive.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +62,8 @@ pub enum MypError {
     Io(#[from] std::io::Error),
     #[error("not a MYP archive")]
     NotAnArchive,
+    #[error("{} is not an install: no archives under Assets", .0.display())]
+    NotAnInstall(std::path::PathBuf),
     #[error("MYP archive is truncated or malformed: {0}")]
     Malformed(String),
     #[error("file of {0} bytes is larger than this reader will unpack")]

@@ -13,19 +13,19 @@ const ZLIB: [u8; 18] = [
     0x29, 0x31,
 ];
 
-fn text() -> Vec<u8> {
+pub(crate) fn text() -> Vec<u8> {
     b"peench peench ".repeat(8)
 }
 
 /// One file to put in a made-up archive.
-struct Made {
+pub(crate) struct Made {
     hash: u64,
     stored: Vec<u8>,
     size: u32,
     compression: u16,
 }
 
-fn made(hash: u64, stored: &[u8], size: usize, compression: u16) -> Made {
+pub(crate) fn made(hash: u64, stored: &[u8], size: usize, compression: u16) -> Made {
     Made {
         hash,
         stored: stored.to_vec(),
@@ -71,7 +71,7 @@ fn table(entries: &[Vec<u8>], next: u64) -> Vec<u8> {
 
 /// An archive of the given files, each behind a four byte header of its
 /// own, with `per_table` entries to a table.
-fn archive(files: &[Made], per_table: usize) -> Vec<u8> {
+pub(crate) fn archive(files: &[Made], per_table: usize) -> Vec<u8> {
     let mut out = header(0, files.len() as u32);
     let mut rows = Vec::new();
     for f in files {
@@ -102,7 +102,7 @@ fn archive(files: &[Made], per_table: usize) -> Vec<u8> {
     out
 }
 
-fn three_files() -> Vec<u8> {
+pub(crate) fn three_files() -> Vec<u8> {
     archive(
         &[
             made(0x11, &ZSTD, text().len(), 1),
