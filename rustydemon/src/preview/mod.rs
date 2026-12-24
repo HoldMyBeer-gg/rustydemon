@@ -112,6 +112,8 @@ pub struct PreviewOutput {
     /// model's looks. When present the pane shows a dropdown and draws the
     /// chosen one in place of `mesh3d`.
     pub variants: Option<MeshVariants>,
+    /// Whether the model is a character body, which armour can be put on.
+    pub wearable: bool,
 }
 
 /// Builds the mesh of one variant, by its place in [`MeshVariants::names`].
@@ -251,6 +253,7 @@ impl PreviewOutput {
             extra_exports: vec![],
             mesh3d: None,
             variants: None,
+            wearable: false,
         }
     }
 
