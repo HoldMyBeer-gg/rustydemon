@@ -14,4 +14,4 @@ categories           = ["parser-implementations", "game-development"]
 thiserror = "2"
 
 [dev-dependencies]
-rustydemon-myp = { version = "0.10.1", path = "../rustydemon-myp" }
+rustydemon-myp = { version = "0.11.0", path = "../rustydemon-myp" }
