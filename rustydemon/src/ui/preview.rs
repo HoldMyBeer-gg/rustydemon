@@ -83,6 +83,7 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     // mutate `app` while `sel` is borrowed.
     let mut override_change: Option<Option<usize>> = None;
     let mut open_model_window = false;
+    let mut open_table_window = false;
     let mut export_choice: Option<ExportChoice> = None;
     if sel.data.is_some() {
         // Only the viewers that can mean something in the open game.
@@ -140,7 +141,9 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
                 name => name,
             };
             theme::section_label(ui, name);
-            super::table::show(ui, table);
+            let mut open = app.table_window_open;
+            super::table::pane(ui, table, &mut open);
+            open_table_window = open && !app.table_window_open;
         }
 
         // Text block (formatted summary or full text file). The outer
@@ -340,6 +343,9 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
 
     if open_model_window {
         app.model_window_open = true;
+    }
+    if open_table_window {
+        app.table_window_open = true;
     }
 
     if let Some(new_override) = override_change {

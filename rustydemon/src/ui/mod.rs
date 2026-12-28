@@ -11,7 +11,7 @@ mod menu;
 pub(crate) mod model_window;
 pub(crate) mod preview;
 pub(crate) mod results;
-mod table;
+pub(crate) mod table;
 pub(crate) mod theme;
 pub(crate) mod tree;
 
@@ -67,7 +67,7 @@ fn draw_panels(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
 
             egui::Panel::right("preview_panel")
                 .resizable(true)
-                .default_size(240.0)
+                .default_size(380.0)
                 .min_size(160.0)
                 .show(ui, |ui| {
                     preview::draw_preview(ui, app);

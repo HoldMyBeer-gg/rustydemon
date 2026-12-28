@@ -2,7 +2,7 @@
 //! listed one below the other.
 
 use crate::preview::db_preview::DOWNLOAD;
-use crate::preview::db_table::TableView;
+use crate::preview::db_table::{TableView, ViewState};
 use crate::ui::theme::rd;
 use egui::{pos2, vec2, Label, Rect, RichText, Sense};
 
@@ -11,9 +11,107 @@ const GAP: f32 = 12.0;
 /// The most characters of one cell drawn; the row's list has all of them.
 const CELL_CHARS: usize = 120;
 
-pub fn show(ui: &mut egui::Ui, view: &TableView) {
-    let grid = &view.grid;
+pub const TITLE: &str = "Rusty Demon - Table";
+/// On the button that opens the window.
+pub const OPEN: &str = "Open in window";
+/// In the preview pane, where the table would be.
+pub const MOVED: &str = "Shown in the table window.";
+/// In the window, when the selection is not a table.
+pub const NOTHING: &str = "Select a data table in the main window.";
+/// On the button that closes the window.
+pub const CLOSE: &str = "Close";
+
+/// The table's part of the preview pane, or a note that the window has it.
+/// The button sets `window_open`.
+pub fn pane(ui: &mut egui::Ui, view: &TableView, window_open: &mut bool) {
+    if *window_open {
+        ui.label(RichText::new(MOVED).color(rd::FG_MUTED));
+        return;
+    }
+    if ui.button(OPEN).clicked() {
+        *window_open = true;
+    }
     let state = &mut *view.state.borrow_mut();
+    controls(ui, view, state);
+    let room = (ui.ctx().content_rect().height() * 0.45).max(160.0);
+    rows(ui, view, state, room);
+    values(ui, view, state);
+}
+
+/// What the window shows. Returns whether to close it.
+fn body(ui: &mut egui::Ui, view: Option<&TableView>) -> bool {
+    let frame = egui::Frame::central_panel(ui.style()).fill(rd::BG_APP);
+    frame
+        .show(ui, |ui| {
+            // Under gamescope there is no title bar to close it from.
+            let mut close =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            ui.horizontal(|ui| {
+                if let Some(view) = view {
+                    ui.label(RichText::new(&view.grid.name).color(rd::FG_PRIMARY));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.button(CLOSE).clicked();
+                });
+            });
+            let Some(view) = view else {
+                ui.label(RichText::new(NOTHING).color(rd::FG_MUTED));
+                return close;
+            };
+            let state = &mut *view.state.borrow_mut();
+            controls(ui, view, state);
+            if state.picked.is_some() {
+                egui::Panel::right("table_row_values")
+                    .resizable(true)
+                    .default_size(360.0)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| values(ui, view, state));
+                    });
+            }
+            let room = ui.available_height().max(160.0);
+            rows(ui, view, state, room);
+            close
+        })
+        .inner
+}
+
+/// The window, which fills the screen under gamescope like the main one.
+pub(crate) fn builder(fullscreen: bool) -> egui::ViewportBuilder {
+    let builder = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([1200.0, 700.0]);
+    if fullscreen {
+        builder.with_fullscreen(true)
+    } else {
+        builder
+    }
+}
+
+/// Draw the window, if it is open.  Closing it clears the flag.
+pub fn show_window(ctx: &egui::Context, app: &mut crate::app::CascExplorerApp) {
+    if !app.table_window_open {
+        return;
+    }
+    let view = app
+        .selected
+        .as_ref()
+        .and_then(|s| s.preview.as_ref())
+        .and_then(|p| p.table.as_ref());
+    let id = egui::ViewportId::from_hash_of("table_window");
+    let builder = builder(crate::gamescope::here());
+    let close = ctx.show_viewport_immediate(id, builder, |ui, _class| {
+        body(ui, view) || ui.input(|i| i.viewport().close_requested())
+    });
+    if close {
+        app.table_window_open = false;
+    }
+}
+
+/// What to know about the table, the filter, and how many rows it leaves.
+fn controls(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState) {
+    let grid = &view.grid;
 
     if let Some(note) = &grid.note {
         ui.label(RichText::new(note).color(rd::WARNING));
@@ -55,7 +153,20 @@ pub fn show(ui: &mut egui::Ui, view: &TableView) {
         };
         ui.label(RichText::new(count).color(rd::FG_SECONDARY));
     });
+}
 
+/// One line of text at the left of `at`, cut short where that ends.
+fn cell(ui: &mut egui::Ui, at: Rect, text: RichText) -> egui::Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(layout), |ui| {
+        ui.add(Label::new(text.monospace()).selectable(false).truncate())
+    })
+    .inner
+}
+
+/// The rows the filter leaves, `room` points high at most.
+fn rows(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState, room: f32) {
+    let grid = &view.grid;
     let labels: Vec<&str> = grid.labels().collect();
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let glyph = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
@@ -67,7 +178,6 @@ pub fn show(ui: &mut egui::Ui, view: &TableView) {
         edges.push(last + *chars as f32 * glyph + GAP);
     }
     let width = edges.last().copied().unwrap_or(0.0);
-    let room = (ui.ctx().content_rect().height() * 0.45).max(160.0);
 
     egui::ScrollArea::both()
         .id_salt("data_table")
@@ -127,13 +237,7 @@ pub fn show(ui: &mut egui::Ui, view: &TableView) {
                         .map(|c| if c.is_control() { ' ' } else { c })
                         .collect();
                     if !text.is_empty() {
-                        ui.put(
-                            place(from, to, top),
-                            Label::new(RichText::new(text).monospace())
-                                .selectable(false)
-                                .truncate()
-                                .halign(egui::Align::LEFT),
-                        );
+                        cell(ui, place(from, to, top), RichText::new(text));
                     }
                 }
             }
@@ -144,27 +248,25 @@ pub fn show(ui: &mut egui::Ui, view: &TableView) {
             ui.painter().rect_filled(line, 0.0, rd::BG_INSET);
             for &(column, from, to) in &columns {
                 if let Some(label) = labels.get(column) {
-                    ui.put(
-                        place(from, to, top),
-                        Label::new(RichText::new(*label).monospace().color(rd::RUNE_300))
-                            .selectable(false)
-                            .truncate()
-                            .halign(egui::Align::LEFT),
-                    )
-                    .on_hover_text(*label);
+                    let text = RichText::new(*label).color(rd::RUNE_300);
+                    cell(ui, place(from, to, top), text).on_hover_text(*label);
                 }
             }
         });
+}
 
+/// Every value of the picked row, one below the other.
+fn values(ui: &mut egui::Ui, view: &TableView, state: &ViewState) {
+    let grid = &view.grid;
     if let Some(row) = state.picked {
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("Row {}", grid.cell(row, 0))).strong());
+        ui.label(RichText::new(format!("Row {}", grid.cell(row, 0))).color(rd::FG_PRIMARY));
         egui::Grid::new("data_table_row")
             .num_columns(2)
             .spacing([12.0, 2.0])
             .show(ui, |ui| {
-                for (column, label) in labels.iter().enumerate() {
-                    ui.label(RichText::new(*label).color(rd::FG_SECONDARY));
+                for (column, label) in grid.labels().enumerate() {
+                    ui.label(RichText::new(label).color(rd::FG_SECONDARY));
                     ui.add(Label::new(RichText::new(grid.cell(row, column)).monospace()).wrap());
                     ui.end_row();
                 }
@@ -196,7 +298,7 @@ mod tests {
 
     /// Everything said on screen: names, and the text of labels.
     fn said(view: &TableView) -> Vec<String> {
-        nodes(|ui| show(ui, view))
+        nodes(|ui| pane(ui, view, &mut false))
             .iter()
             .filter_map(|n| n.label().or(n.value()).map(str::to_owned))
             .collect()
@@ -245,5 +347,42 @@ mod tests {
     fn a_table_without_names_says_where_to_get_them() {
         assert!(said(&view(1)).iter().any(|s| s.contains("column names")));
         assert!(says(&view(1), "Download the definitions"));
+    }
+
+    fn words(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+        nodes(draw)
+            .iter()
+            .filter_map(|n| n.label().or(n.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn the_table_is_in_the_pane_or_in_its_window_and_not_in_both() {
+        let v = view(3);
+        let here = said(&v);
+        assert!(here.iter().any(|w| w == OPEN), "{here:?}");
+        let away = words(|ui| pane(ui, &v, &mut true));
+        assert!(away.iter().any(|w| w == MOVED), "{away:?}");
+        assert!(!away.iter().any(|w| w == "900000"), "{away:?}");
+    }
+
+    #[test]
+    fn the_window_shows_the_table_and_the_picked_row() {
+        let v = view(3);
+        v.state.borrow_mut().picked = Some(1);
+        let all = words(|ui| {
+            body(ui, Some(&v));
+        });
+        for what in [CLOSE, "Filter rows", "900000", "Row 900001"] {
+            assert!(all.iter().any(|w| w == what), "{what}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_says_what_to_do_when_no_table_is_selected() {
+        let all = words(|ui| {
+            body(ui, None);
+        });
+        assert!(all.iter().any(|w| w == NOTHING), "{all:?}");
     }
 }

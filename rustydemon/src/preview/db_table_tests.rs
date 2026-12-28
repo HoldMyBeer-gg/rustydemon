@@ -81,7 +81,7 @@ fn cell(g: &Grid, row: usize, label: &str) -> String {
 }
 
 #[test]
-fn columns_have_their_names_and_arrays_one_column_each() {
+fn the_id_and_the_spell_come_first_and_arrays_have_one_column_each() {
     let g = grid();
     assert_eq!(g.name, "SpellEffect");
     assert_eq!(g.note, None);
@@ -90,6 +90,8 @@ fn columns_have_their_names_and_arrays_one_column_each() {
         labels,
         [
             "ID",
+            "SpellID",
+            "Spell name",
             "Coefficient",
             "Tiny",
             "Looks",
@@ -97,8 +99,6 @@ fn columns_have_their_names_and_arrays_one_column_each() {
             "Mask_1",
             "Common",
             "Bonus",
-            "SpellID",
-            "Spell name"
         ]
     );
 }
@@ -231,7 +231,7 @@ fn csv_text_from_the_file_is_never_a_formula() {
     // Negative numbers stay numbers.
     assert!(String::from_utf8(grid().csv().unwrap())
         .unwrap()
-        .contains(",-3,"));
+        .contains(",-3\r\n"));
 }
 
 #[test]
@@ -251,4 +251,25 @@ fn a_damaged_table_is_an_error_wherever_it_is_cut_or_changed() {
             }
         }
     }
+}
+
+/// Ids grow down the table, so its first rows alone say too little.
+#[test]
+fn a_column_is_wide_enough_for_the_last_rows() {
+    let rows = 1000;
+    let data = file(
+        HAS_ID_LIST,
+        &[Section {
+            key: 0,
+            records: (0..rows).map(|_| record(1, 1, 0, 0, 0)).collect(),
+            ids: (0..rows)
+                .map(|i| if i < 900 { i } else { 1_000_000 + i })
+                .collect(),
+            copies: vec![],
+            parents: vec![],
+            strings: vec![],
+        }],
+    );
+    let g = Grid::read(&data, None).unwrap();
+    assert_eq!(g.fresh_state().widths[0], 7);
 }

@@ -94,6 +94,12 @@ character viewer; their models still open in the same window.
 - **WoW character viewer** - pick a body by race and sex, dress it in an
   armour set by name, and export the result. See
   [Character Viewer](#character-viewer-wow) above.
+- **WoW data tables** - open a `.db2` file as rows and columns: spell costs,
+  coefficients, stat tables. Filter by a number or a word, pick a row to list
+  its values, and export as CSV. Column names come from the community's
+  [WoWDBDefs](https://github.com/wowdev/WoWDBDefs): download `all.bdbd` and
+  load it once with **File > Load Table Definitions...**. Tables with
+  variable-size records, such as spell descriptions, are not read yet.
 - **Auto product detection** - reads `.build.info` so you never need to know internal product codes (`fenris`, `wow`, `wowf`, etc.)
 - **Cross-platform** - Windows · macOS · Linux · Steam Deck (touch-ready via egui)
 - **Diablo II: Resurrected support** - reads D2R 3.1.2's TVFS-based layout,

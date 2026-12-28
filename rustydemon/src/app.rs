@@ -206,6 +206,8 @@ pub struct CascExplorerApp {
     pub viewport3d_open: bool,
     /// Whether the model has a window of its own (see `ui::model_window`).
     pub model_window_open: bool,
+    /// Whether the data table has a window of its own (see `ui::table`).
+    pub table_window_open: bool,
 
     // ── About window ──────────────────────────────────────────────────────────
     pub about_open: bool,
@@ -298,6 +300,7 @@ impl CascExplorerApp {
             loading: false,
             viewport3d_open: false,
             model_window_open: false,
+            table_window_open: false,
             about_open: false,
             about_logo: None,
             dyslexia_friendly: false,
@@ -982,6 +985,7 @@ impl eframe::App for CascExplorerApp {
         let content = crate::ui::draw(ui, self);
         crate::viewport3d::show_window(ctx, &mut self.viewport3d_open, content);
         crate::ui::model_window::show(ctx, self);
+        crate::ui::table::show_window(ctx, self);
     }
 }
 

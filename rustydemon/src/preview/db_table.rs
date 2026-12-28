@@ -176,6 +176,13 @@ impl Grid {
                 }
             }
         }
+        // The game stores the spell a row belongs to last of all, where it
+        // is off the screen; what a row is about reads best at the front.
+        grid.heads.sort_by_key(|h| match h.source {
+            Source::Id => 0,
+            _ if h.is_spell && h.label == "SpellID" => 1,
+            _ => 2,
+        });
         Ok(grid)
     }
 
@@ -392,12 +399,14 @@ impl Grid {
         }
     }
 
-    /// How wide each column has to be for its name and its first rows.
+    /// How wide each column has to be for its name, its first rows and its
+    /// last, where the longest ids are.
     fn widths(&self) -> Vec<usize> {
         self.heads
             .iter()
             .map(|h| {
                 (0..self.len().min(200))
+                    .chain(self.len().saturating_sub(200)..self.len())
                     .map(|row| self.say(row, h).chars().take(40).count())
                     .chain([h.label.chars().count()])
                     .max()
