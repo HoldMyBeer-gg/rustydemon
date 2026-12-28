@@ -1,17 +1,14 @@
-# Rusty Demon - Cross-Platform CASC and MPK Explorer
+# Rusty Demon - Cross-Platform Game Archive Explorer
 
-A fast, cross-platform explorer for Blizzard game archives, written entirely in
-Rust. It reads CASC (Content-Addressable Storage Container) storage for World
-of Warcraft, Diablo IV, StarCraft, Overwatch and the rest of the Battle.net
-catalogue, and the Messiah engine's MPK packages that Diablo Immortal ships
-instead ([details](#usage-guide)).
+A fast, cross-platform explorer for game archives, written entirely in Rust.
+Browse, search, preview and export what is inside:
 
-> **Rusty Demon adds first-class support for the Steam distribution of
-> Diablo IV's CASC archives** alongside the existing Battle.net format. The
-> Steam build's key-layout flag bits, zlib-wrapped VFS roots, and split
-> meta.dat / payload.dat scheme are a layout the established Battle.net-era
-> libraries don't yet cover. rustydemon handles them natively. See
-> [Steam D4 Support](#steam-d4-support) below.
+- **CASC:** World of Warcraft, Warcraft III: Reforged, StarCraft, StarCraft II,
+  Diablo II: Resurrected, Diablo III, Diablo IV, Heroes of the Storm,
+  Overwatch and Hearthstone
+- **MPK:** Diablo Immortal
+- **MYP:** Star Wars: The Old Republic
+- **Frostbite:** Dragon Age: Inquisition
 
 > **For personal and educational use only.**
 
@@ -20,7 +17,6 @@ instead ([details](#usage-guide)).
 [![Edition](https://img.shields.io/badge/edition-2021-blue?logo=rust)](https://doc.rust-lang.org/edition-guide/rust-2021/index.html)
 [![License](https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commons%20Clause-green)](./LICENSE)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Steam%20Deck-lightgrey)](#preview-plugins)
-[![Steam D4](https://img.shields.io/badge/Steam%20Diablo%20IV-supported-red?logo=steam)](#steam-d4-support)
 
 ---
 
@@ -34,13 +30,13 @@ instead ([details](#usage-guide)).
 
 ## Preview Plugins
 
-| Diablo Immortal mesh (macOS) | D4 `.tex` texture |
-|------------------------------|-------------------|
-| ![Diablo Immortal mesh preview on macOS](screenshots/di_mesh.png) | ![D4 texture preview](screenshots/d4_tex.png) |
+| Star Wars: The Old Republic model | Dragon Age: Inquisition mesh |
+|-----------------------------------|------------------------------|
+| ![A rancor mount from Star Wars: The Old Republic](screenshots/swtor_gr2.png) | ![The head of Solas from Dragon Age: Inquisition](screenshots/dai_mesh.png) |
 
-| D4 `.pow` skill data | StarCraft `.grp` sprite (Steam Deck) |
-|----------------------|--------------------------------------|
-| ![D4 power preview](screenshots/d4_pow.png) | ![StarCraft GRP sprite preview on Steam Deck](screenshots/sc1_grp.png) |
+| Diablo Immortal mesh (macOS) | StarCraft `.grp` sprite (Steam Deck) |
+|------------------------------|--------------------------------------|
+| ![Diablo Immortal mesh preview on macOS](screenshots/di_mesh.png) | ![StarCraft GRP sprite preview on Steam Deck](screenshots/sc1_grp.png) |
 
 ---
 
@@ -79,8 +75,8 @@ character viewer; their models still open in the same window.
 - **File tree navigation** - browse archives by folder with expand/collapse, Expand All / Collapse All
 - **Pluggable preview panel** - formats register themselves through a
   [`PreviewPlugin`](rustydemon/src/preview/mod.rs) trait. Built-in plugins
-  cover BLP textures (WoW), `.tex` BC textures (D4), `.pow` skill data (D4),
-  `.vid` Bink Video 2 movies (D4), and a generic UTF-8 text fallback. Add a
+  cover textured models from most of the supported games, their textures and
+  sprites, sound, Diablo IV skill data and movies, and plain text. Add a
   format by dropping one file into `rustydemon/src/preview/`.
 - **Pluggable export buttons** - each preview plugin can register its own
   export actions (e.g. *Export As PNG* for textures, *Export As BK2* for
@@ -100,47 +96,10 @@ character viewer; their models still open in the same window.
   [Character Viewer](#character-viewer-wow) above.
 - **Auto product detection** - reads `.build.info` so you never need to know internal product codes (`fenris`, `wow`, `wowf`, etc.)
 - **Cross-platform** - Windows · macOS · Linux · Steam Deck (touch-ready via egui)
-- **Steam Diablo IV support** - native reader for the Steam-distribution
-  static container format (no `.build.info`, no encoding file, location
-  encoded directly in each EKey)
 - **Diablo II: Resurrected support** - reads D2R 3.1.2's TVFS-based layout,
   including the multi-storage `Data/data` + `Data/ecache` split and
   archive-style `.index` files, with an optional CDN fallback fetcher
   (behind the `cdn` cargo feature).
-
----
-
-## Steam D4 Support
-
-Rusty Demon opens the Steam distribution of Diablo IV's CASC archives out
-of the box. The Steam build ships with a fundamentally different storage
-layout than the Battle.net client, and we wrote a dedicated backend for it
-because the existing CASC libraries (which predate the Steam release) focus
-on the Battle.net format:
-
-| | Battle.net D4 | Steam D4 |
-|---|---|---|
-| Manifest entry point | `.build.info` | `Data/.build.config` |
-| Archive files | `data.NNN` | `{chunk}/0x{archive}-{meta,payload}.dat` |
-| Location lookup | `*.idx` index files | Bits inside each EKey |
-| Encoding table | `encoding` file | *(none -CKey ≡ EKey)* |
-| VFS root wrapper | BLTE | Raw zlib (`espec = z`) |
-| Data header | 30-byte prefix | None |
-
-Rustydemon auto-detects which layout is in use and picks the right backend.
-Point **File → Open Game Directory…** at either
-`C:\Program Files (x86)\Diablo IV` (Battle.net) or
-`…/steamapps/common/Diablo IV` (Steam) and it just works.
-
-> [CascLib](https://github.com/ladislav-zezula/CascLib) and
-> [TACTLib](https://github.com/overtools/TACTLib) were our primary references
-> for the CASC ecosystem, and TACTLib's static-container handler in particular
-> guided rustydemon's understanding of the `key-layout-*` bit-extraction
-> scheme used by Overwatch. The Steam D4 build extends that scheme with a
-> few additional pieces (the 4th flag value in each `key-layout-*`, a
-> zlib-wrapped VFS root, and a split `meta.dat` / `payload.dat` path layout),
-> which rustydemon's `static_container` module in `rustydemon-lib` adds on
-> top, verified against a real Steam install.
 
 ---
 
@@ -251,7 +210,11 @@ The product UID is detected automatically:
 | Heroes of the Storm | `hero` |
 | StarCraft II | `s2` |
 | Overwatch | `pro` |
+| StarCraft | `s1` |
+| Warcraft III: Reforged | `w3` |
 | Diablo Immortal | `anbs` (MPK packages, see below) |
+| Star Wars: The Old Republic | `swtor` (MYP archives) |
+| Dragon Age: Inquisition | `dai` (Frostbite archives) |
 
 Diablo III names every file from the game's own tables (`CoreTOC.dat` and
 `Packages.dat`), so the tree fills in without a listfile, under paths such as
@@ -325,9 +288,9 @@ server-side extraction. The GUI binary remains the way to browse
 interactively.
 
 ```bash
-cargo run --release -p rustydemon-cli -- \
-    --archive "/home/deck/.steam/steam/steamapps/common/Diablo IV" \
-    --path    "base/meta/Sound" \
+cargo run --release -p rustydemon-cli -- export \
+    --archive "/path/to/Warcraft III" \
+    --path    "**/footman*.mdx" \
     --output  ./out
 ```
 
@@ -346,8 +309,8 @@ Key flags:
 | `-j, --parallel <N>` | Worker thread count (defaults to CPU cores) |
 | `-q, --quiet` | Suppress progress bar |
 
-D4 and other TVFS-based archives self-describe, so `--listfile` is not
-needed there. For WoW, pass either `--listfile` or `--fdid`.
+Most games name their own files, so `--listfile` is not needed for them.
+For WoW, pass either `--listfile` or `--fdid`.
 
 ---
 
@@ -385,6 +348,17 @@ Set `RUSTYDEMON_TACT_KEYS=/path/to/file` to override the location entirely.
 You can also load a key file at any time via **File → Load TACT Keys…** in the
 GUI, or `--tact-keys <FILE>` on the CLI. Keys loaded this way apply to the
 already-open archive immediately, with no need to reopen it.
+
+---
+
+## Diablo IV on Steam
+
+The Steam build of Diablo IV stores its files differently from the Battle.net
+one: it starts from `Data/.build.config` instead of `.build.info`, keeps data
+in `meta.dat` and `payload.dat` pairs, and packs each file's location into its
+key. Rusty Demon reads both and tells them apart by itself. The reader is the
+`static_container` module in `rustydemon-lib`, and it owes its start to
+[TACTLib](https://github.com/overtools/TACTLib)'s work on Overwatch.
 
 ---
 
