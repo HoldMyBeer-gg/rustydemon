@@ -39,16 +39,23 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
+    /// Identifies the table itself, whatever its layout.
+    pub table_hash: u32,
     /// Identifies the column layout; it changes when Blizzard adds, removes
     /// or reorders columns.
     pub layout_hash: u32,
     /// How many columns the table has.
     pub field_count: usize,
     pub rows: Vec<Row>,
+    /// How many records are locked with a key we do not have.
+    pub locked: usize,
     /// Every section's strings, joined; see [`Table::text`].
     strings: Vec<u8>,
 }
 
+/// The longest string read. Without an end to the search, a file with no
+/// zero in its strings would have every row walk all of them.
+const MAX_TEXT: usize = 64 << 10;
 /// The value of a text field that names no string.
 const NO_TEXT: u64 = u64::MAX;
 
@@ -67,11 +74,26 @@ const SPARE_VALUES: usize = 1 << 20;
 /// How a field's value is stored.
 #[derive(Clone, Copy)]
 enum Kind {
-    Plain { element_bits: usize },
-    Packed { signed: bool },
-    Common { default: u32, at: usize, len: usize },
-    Pallet { at: usize, len: usize },
-    PalletArray { at: usize, len: usize, count: usize },
+    Plain {
+        element_bits: usize,
+    },
+    Packed {
+        signed: bool,
+    },
+    /// `rows` is a place in the list of common columns' values.
+    Common {
+        default: u32,
+        rows: usize,
+    },
+    Pallet {
+        at: usize,
+        len: usize,
+    },
+    PalletArray {
+        at: usize,
+        len: usize,
+        count: usize,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -119,7 +141,13 @@ fn bits(record: &[u8], offset: usize, size: usize) -> Option<u64> {
 
 impl Field {
     /// This field's value in `record`, the row with id `id`.
-    fn read(&self, record: &[u8], id: u32, pallet: &Bytes, common: &Bytes) -> Option<Vec<u64>> {
+    fn read(
+        &self,
+        record: &[u8],
+        id: u32,
+        pallet: &Bytes,
+        common: &[HashMap<u32, u32>],
+    ) -> Option<Vec<u64>> {
         let index = || bits(record, self.offset_bits, self.size_bits).map(|v| v as usize);
         Some(match self.kind {
             Kind::Plain { element_bits } => (0..self.size_bits / element_bits)
@@ -134,12 +162,9 @@ impl Field {
                     v
                 }]
             }
-            Kind::Common { default, at, len } => {
-                // Pairs of (row id, value) for the rows that differ.
-                let hit = (0..len / 8).find_map(|i| {
-                    (common.u32(at + i * 8)? == id).then(|| common.u32(at + i * 8 + 4))?
-                });
-                vec![hit.unwrap_or(default) as u64]
+            Kind::Common { default, rows } => {
+                let hit = common.get(rows)?.get(&id).copied();
+                vec![u64::from(hit.unwrap_or(default))]
             }
             Kind::Pallet { at, len } => {
                 let i = index()?;
@@ -178,7 +203,7 @@ impl Table {
             return Some("");
         }
         let rest = self.strings.get(usize::try_from(reference).ok()?..)?;
-        let end = rest.iter().position(|&b| b == 0)?;
+        let end = rest.iter().take(MAX_TEXT).position(|&b| b == 0)?;
         std::str::from_utf8(&rest[..end]).ok()
     }
 
@@ -192,6 +217,7 @@ impl Table {
         let h = 136;
         let record_total = file.size(h)?;
         let record_size = file.size(h + 8)?;
+        let table_hash = file.u32(h + 16)?;
         let layout_hash = file.u32(h + 20)?;
         let flags = file.u16(h + 36)?;
         let id_column = file.u16(h + 38)? as usize;
@@ -227,6 +253,8 @@ impl Table {
         // Pallet and common fields each own a run of their side table, in
         // column order.
         let (mut pallet_used, mut common_used) = (0usize, 0usize);
+        // Row id to value, for the rows that differ from the default.
+        let mut common_rows: Vec<HashMap<u32, u32>> = Vec::new();
         let mut columns = Vec::with_capacity(field_count);
         for i in 0..field_count {
             let s = storage_at + i * FIELD_STORAGE_SIZE;
@@ -250,10 +278,15 @@ impl Table {
                 2 => {
                     let at = common_used;
                     common_used = common_used.checked_add(side_len)?;
+                    let mut rows = HashMap::new();
+                    for pair in common.slice(at, side_len)?.as_chunks::<8>().0 {
+                        let pair = Bytes(pair);
+                        rows.entry(pair.u32(0)?).or_insert(pair.u32(4)?);
+                    }
+                    common_rows.push(rows);
                     Kind::Common {
                         default: v1,
-                        at,
-                        len: side_len,
+                        rows: common_rows.len() - 1,
                     }
                 }
                 kind @ (3 | 4) => {
@@ -302,6 +335,7 @@ impl Table {
         let mut strings: Vec<u8> = Vec::new();
         let mut records_seen = 0usize;
 
+        let mut locked = 0usize;
         let mut rows: Vec<Row> = Vec::new();
         // Values made, against what a real table of this size makes: a pallet
         // array or a copied row repeats values the file stores once.
@@ -351,6 +385,7 @@ impl Table {
 
             // Encrypted with a key we lack: handed to us as zeros.
             if key != 0 && records.iter().all(|&b| b == 0) {
+                locked += count;
                 continue;
             }
 
@@ -372,12 +407,14 @@ impl Table {
                 let id = if id_list_size > 0 {
                     ids.u32(r * 4)?
                 } else {
-                    let own = columns.get(id_column)?.read(record, 0, &pallet, &common);
+                    let own = columns
+                        .get(id_column)?
+                        .read(record, 0, &pallet, &common_rows);
                     *own?.first()? as u32
                 };
                 let Some(mut fields) = wanted
                     .iter()
-                    .map(|&f| columns[f].read(record, id, &pallet, &common))
+                    .map(|&f| columns[f].read(record, id, &pallet, &common_rows))
                     .collect::<Option<Vec<_>>>()
                 else {
                     return Some(Err(format!("row {id} points outside the table's data")));
@@ -429,9 +466,11 @@ impl Table {
         }
 
         Some(Ok(Self {
+            table_hash,
             layout_hash,
             field_count,
             rows,
+            locked,
             strings,
         }))
     }
@@ -638,6 +677,7 @@ pub(crate) mod tests {
     #[test]
     fn reads_every_kind_of_field() {
         let t = Table::parse(&two_rows(), &[0, 1, 2, 3, 4, 5]).unwrap();
+        assert_eq!(t.table_hash, 0x1111_1111);
         assert_eq!(t.layout_hash, 0xABCD_0123);
         assert_eq!(t.field_count, 6);
         assert_eq!(

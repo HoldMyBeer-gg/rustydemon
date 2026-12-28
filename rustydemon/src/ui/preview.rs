@@ -134,6 +134,15 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
             open_model_window = open && !app.model_window_open;
         }
 
+        if let Some(table) = &preview.table {
+            let name = match table.grid.name.as_str() {
+                "" => "Table",
+                name => name,
+            };
+            theme::section_label(ui, name);
+            super::table::show(ui, table);
+        }
+
         // Text block (formatted summary or full text file). The outer
         // ScrollArea handles overflow; this widget just lays out as tall
         // as its contents.
@@ -470,6 +479,14 @@ pub fn apply_preview_override(
         }
         None => crate::preview::run(filename.as_deref(), &data, ctx, &siblings),
     };
+    let new_preview = new_preview.map(|mut p| {
+        crate::preview::db_preview::finish(
+            &mut p,
+            &app.spell_names,
+            handler_ref.map(|h| h.as_ref()),
+        );
+        p
+    });
 
     if let Some(sel) = app.selected.as_mut() {
         sel.preview_override = new_override;

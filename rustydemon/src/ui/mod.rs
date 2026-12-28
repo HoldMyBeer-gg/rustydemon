@@ -11,6 +11,7 @@ mod menu;
 pub(crate) mod model_window;
 pub(crate) mod preview;
 pub(crate) mod results;
+mod table;
 pub(crate) mod theme;
 pub(crate) mod tree;
 

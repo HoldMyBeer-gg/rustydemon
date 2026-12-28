@@ -1,0 +1,254 @@
+use super::super::db2::tests::{file, record, text_ref, Section, HAS_ID_LIST};
+use super::super::db_defs::tests::{Col, Writer, IS_ID, IS_PARENT, OUTSIDE, SIGNED};
+use super::*;
+
+const TABLE: u32 = 0x1111_1111;
+const LAYOUT: u32 = 0xABCD_0123;
+
+/// Names for the six columns the `db2` tests' tables have.
+fn defs() -> Definitions {
+    let col = |kind, name, refers_to| Col {
+        kind,
+        name,
+        refers_to,
+    };
+    let cols = [
+        col(0, "ID", ""),
+        col(1, "Coefficient", ""),
+        col(0, "Tiny", ""),
+        col(0, "Looks", ""),
+        col(0, "Mask", ""),
+        col(0, "Common", ""),
+        col(0, "Bonus", ""),
+        col(0, "SpellID", "Spell"),
+    ];
+    let bytes = Writer::default()
+        .table(
+            TABLE,
+            "SpellEffect",
+            &cols,
+            &[(
+                &[LAYOUT],
+                &[
+                    (OUTSIDE | IS_ID, 32, 0),
+                    (0, 0, 1),
+                    (SIGNED, 8, 2),
+                    (0, 32, 3),
+                    (0, 32, 4),
+                    (0, 32, 5),
+                    (SIGNED, 32, 6),
+                    (OUTSIDE | IS_PARENT, 32, 7),
+                ],
+            )],
+        )
+        .done();
+    Definitions::parse(&bytes).unwrap()
+}
+
+fn table() -> Vec<u8> {
+    file(
+        HAS_ID_LIST,
+        &[Section {
+            key: 0,
+            records: vec![
+                record(0.429f32.to_bits(), 255, 1, 0, -3),
+                record(1.0f32.to_bits(), 1, 2, 1, 5),
+            ],
+            ids: vec![10, 20],
+            copies: vec![],
+            parents: vec![(1866, 0), (635, 1)],
+            strings: vec![],
+        }],
+    )
+}
+
+fn spells() -> Names {
+    Arc::new(HashMap::from([
+        (1866, "Holy Strike".to_string()),
+        (635, "Holy Light".to_string()),
+    ]))
+}
+
+fn grid() -> Grid {
+    let mut g = Grid::read(&table(), Some(&defs())).unwrap();
+    g.name_spells(spells());
+    g
+}
+
+fn cell(g: &Grid, row: usize, label: &str) -> String {
+    let at = g.labels().position(|l| l == label).expect(label);
+    g.cell(row, at)
+}
+
+#[test]
+fn columns_have_their_names_and_arrays_one_column_each() {
+    let g = grid();
+    assert_eq!(g.name, "SpellEffect");
+    assert_eq!(g.note, None);
+    let labels: Vec<_> = g.labels().collect();
+    assert_eq!(
+        labels,
+        [
+            "ID",
+            "Coefficient",
+            "Tiny",
+            "Looks",
+            "Mask_0",
+            "Mask_1",
+            "Common",
+            "Bonus",
+            "SpellID",
+            "Spell name"
+        ]
+    );
+}
+
+#[test]
+fn values_read_as_their_type_says() {
+    let g = grid();
+    assert_eq!(g.len(), 2);
+    assert_eq!(cell(&g, 0, "ID"), "10");
+    assert_eq!(cell(&g, 0, "Coefficient"), "0.429");
+    assert_eq!(cell(&g, 1, "Coefficient"), "1");
+    // Eight signed bits kept in a wider unsigned field.
+    assert_eq!(cell(&g, 0, "Tiny"), "-1");
+    assert_eq!(cell(&g, 0, "Bonus"), "-3");
+    assert_eq!(cell(&g, 1, "Mask_1"), "4");
+    assert_eq!(cell(&g, 0, "SpellID"), "1866");
+    assert_eq!(cell(&g, 0, "Spell name"), "Holy Strike");
+}
+
+#[test]
+fn without_definitions_the_numbers_still_show() {
+    let g = Grid::read(&table(), None).unwrap();
+    assert!(g.note.is_some());
+    assert_eq!(cell(&g, 0, "ID"), "10");
+    assert_eq!(cell(&g, 0, "Column 1"), "255");
+    assert_eq!(cell(&g, 0, "Parent"), "1866");
+}
+
+#[test]
+fn definitions_with_another_number_of_columns_are_not_believed() {
+    let cols = [Col {
+        kind: 0,
+        name: "ID",
+        refers_to: "",
+    }];
+    let bytes = Writer::default()
+        .table(TABLE, "Wrong", &cols, &[(&[LAYOUT], &[(0, 32, 0)])])
+        .done();
+    let g = Grid::read(&table(), Some(&Definitions::parse(&bytes).unwrap())).unwrap();
+    assert!(g.note.is_some());
+    assert!(g.labels().any(|l| l == "Column 5"));
+}
+
+#[test]
+fn a_number_finds_the_rows_that_hold_it_and_words_the_rows_that_say_it() {
+    let g = grid();
+    assert_eq!(g.matching(""), [0, 1]);
+    assert_eq!(g.matching(" holy  "), [0, 1]);
+    assert_eq!(g.matching("STRIKE"), [0]);
+    assert_eq!(g.matching("635"), [1]);
+    assert_eq!(g.matching("-3"), [0]);
+    assert_eq!(g.matching("0.429"), [0]);
+    // Part of a number is not that number.
+    assert!(g.matching("86").is_empty());
+    assert!(g.matching("nothing").is_empty());
+}
+
+#[test]
+fn asking_past_the_end_gives_nothing() {
+    let g = grid();
+    assert_eq!(g.cell(99, 0), "");
+    assert_eq!(g.cell(0, 99), "");
+}
+
+fn named(words: &str) -> (Vec<u8>, Definitions) {
+    let mut sections = [Section {
+        key: 0,
+        records: vec![record(0, 0, 0, 0, 0)],
+        ids: vec![5],
+        copies: vec![],
+        parents: vec![],
+        strings: [b"\0", words.as_bytes(), b"\0"].concat(),
+    }];
+    let at = text_ref(&sections, 0, 1);
+    sections[0].records[0] = record(at, 0, 0, 0, 0);
+    let cols = [
+        Col {
+            kind: 0,
+            name: "ID",
+            refers_to: "",
+        },
+        Col {
+            kind: 3,
+            name: "Name_lang",
+            refers_to: "",
+        },
+        Col {
+            kind: 0,
+            name: "Other",
+            refers_to: "",
+        },
+    ];
+    let mut places = vec![(OUTSIDE | IS_ID, 32, 0), (0, 0, 1)];
+    places.extend([(0, 32, 2); 5]);
+    let bytes = Writer::default()
+        .table(TABLE, "SpellName", &cols, &[(&[LAYOUT], &places)])
+        .done();
+    (
+        file(HAS_ID_LIST, &sections),
+        Definitions::parse(&bytes).unwrap(),
+    )
+}
+
+#[test]
+fn text_reads_as_text_and_gives_the_spell_names() {
+    let (data, defs) = named("Seal of Fury");
+    let g = Grid::read(&data, Some(&defs)).unwrap();
+    assert_eq!(cell(&g, 0, "Name_lang"), "Seal of Fury");
+    assert_eq!(g.names().get(&5).unwrap(), "Seal of Fury");
+}
+
+#[test]
+fn csv_quotes_what_needs_it() {
+    let (data, defs) = named("Say \"hi\", crab");
+    let csv = String::from_utf8(Grid::read(&data, Some(&defs)).unwrap().csv().unwrap()).unwrap();
+    assert!(csv.starts_with("ID,Name_lang,Other"), "{csv}");
+    assert!(csv.contains("5,\"Say \"\"hi\"\", crab\","), "{csv}");
+}
+
+/// A spreadsheet runs a cell that starts like a formula.
+#[test]
+fn csv_text_from_the_file_is_never_a_formula() {
+    for bad in ["=cmd|' /C calc'!A0", "+1", "-1+1", "@SUM(A1)", "\t=1"] {
+        let (data, defs) = named(bad);
+        let csv =
+            String::from_utf8(Grid::read(&data, Some(&defs)).unwrap().csv().unwrap()).unwrap();
+        let cell = csv.lines().nth(1).unwrap().strip_prefix("5,").unwrap();
+        assert!(cell.trim_start_matches('"').starts_with('\''), "{csv}");
+    }
+    // Negative numbers stay numbers.
+    assert!(String::from_utf8(grid().csv().unwrap())
+        .unwrap()
+        .contains(",-3,"));
+}
+
+#[test]
+fn a_damaged_table_is_an_error_wherever_it_is_cut_or_changed() {
+    let (whole, defs) = (table(), defs());
+    for end in 0..whole.len() {
+        let _ = Grid::read(&whole[..end], Some(&defs));
+    }
+    assert!(Grid::read(&whole[..100], Some(&defs)).is_err());
+    for at in 0..whole.len() - 4 {
+        for value in [u32::MAX, 0x0100_0000, 0] {
+            let mut f = whole.clone();
+            f[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            if let Ok(g) = Grid::read(&f, Some(&defs)) {
+                g.matching("1");
+                let _ = g.csv();
+            }
+        }
+    }
+}
