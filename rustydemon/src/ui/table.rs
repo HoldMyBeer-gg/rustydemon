@@ -238,7 +238,10 @@ fn rows(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState, room: f32) {
                         .collect();
                     if !text.is_empty() {
                         let at = cell(ui, place(from, to, top), RichText::new(&text));
-                        super::hint::show(at, &text, || grid.meaning(row, column));
+                        // Only what the cell does not say itself.
+                        super::hint::show(at, &text, || {
+                            grid.meaning(row, column).filter(|m| !text.starts_with(m))
+                        });
                     }
                 }
             }
@@ -428,7 +431,7 @@ mod tests {
 
     #[test]
     fn pointing_at_a_code_or_a_column_says_what_it_means() {
-        use crate::preview::db_defs::tests::{Col, Writer, ENUM, IS_ID, OUTSIDE};
+        use crate::preview::db_defs::tests::{Col, Writer, ENUM, FLAGS, IS_ID, OUTSIDE};
         let col = |name| Col {
             kind: 0,
             name,
@@ -444,7 +447,9 @@ mod tests {
                 &[(&[0xABCD_0123], &places)],
             )
             .map(ENUM, ("SpellEffect", "Effect", -1), "Kinds", None)
+            .map(FLAGS, ("SpellEffect", "Other", -1), "Bits", None)
             .codes(ENUM, "Kinds", &[(121, "NORMALIZED_WEAPON_DMG", "", false)])
+            .codes(FLAGS, "Bits", &[(1, "ONE", "", false), (6, "", "", false)])
             .done();
         let data = file(
             HAS_ID_LIST,
@@ -464,7 +469,11 @@ mod tests {
         let shown = "Normalized weapon dmg (121)";
         assert!(!says(&v, code));
         let over = pointed_at(&v, shown);
-        assert!(over.iter().any(|w| w == code), "{over:?}");
+        // The cell says it already.
+        assert!(!over.iter().any(|w| w == code), "{over:?}");
+        assert_eq!(over.iter().filter(|w| *w == shown).count(), 1, "{over:?}");
+        let over = pointed_at(&v, "7");
+        assert!(over.iter().any(|w| w == "One, 0x2, 0x4"), "{over:?}");
         let over = pointed_at(&v, "Effect");
         assert!(
             over.iter().any(|w| w.starts_with("What this part")),
