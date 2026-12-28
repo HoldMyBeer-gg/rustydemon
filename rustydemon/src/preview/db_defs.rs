@@ -10,7 +10,9 @@
 //! * `TBLS`, a count, a 12-byte index entry per table, then per table a
 //!   `TABL` chunk with its columns and, for each layout it has had, which
 //!   columns are stored and in what order
-//! * enum names, which are not read here
+//! * `EMAP`, which columns hold codes and which list of them, and `EDFS`,
+//!   the lists; a file without them, or with damaged ones, still names
+//!   its columns
 //!
 //! The file is the user's to download: its licence (CC BY-SA 4.0) is not
 //! this program's.
@@ -20,14 +22,16 @@
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The largest definitions file read.  The real one is 13 MB.
 pub const MAX_FILE: u64 = 128 << 20;
 /// The file's name in the settings folder, where it is found at start.
 pub const FILE_NAME: &str = "all.bdbd";
-/// The longest name read.
-const MAX_NAME: usize = 512;
+/// The longest name read, and as much of a note as is kept.
+const MAX_TEXT: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -51,6 +55,28 @@ pub struct Column {
     pub is_parent: bool,
     /// The table this column's values are rows of, or empty.
     pub refers_to: String,
+    /// The community's note on the column, or empty.
+    pub comment: String,
+    /// The codes it holds.
+    pub codes: Vec<CodeUse>,
+}
+
+/// A list of codes and what each means.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Codes {
+    /// Each bit is a code of its own.
+    pub flags: bool,
+    pub names: HashMap<i64, String>,
+}
+
+/// Where a column holds the codes of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeUse {
+    /// Which value of an array; `None` for every one.
+    pub index: Option<usize>,
+    /// Only in rows where this column has this value.
+    pub when: Option<(String, String)>,
+    pub codes: Arc<Codes>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +88,8 @@ pub struct TableNames {
 #[derive(Default)]
 pub struct Definitions {
     tables: HashMap<u32, Stored>,
+    /// By table name, then column name.
+    uses: HashMap<(String, String), Vec<CodeUse>>,
 }
 
 /// A column's own facts, the same in every layout.
@@ -69,6 +97,7 @@ struct Base {
     name: String,
     kind: Type,
     refers_to: String,
+    comment: String,
 }
 
 struct Stored {
@@ -121,21 +150,66 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The string at `at` in the string block; -1 is no string.
-fn string(block: &[u8], at: u32) -> Option<String> {
-    if at == u32::MAX {
-        return Some(String::new());
+/// The string block, and how much text may still be copied out of it.
+struct Strings<'a> {
+    block: &'a [u8],
+    /// Anything may name the same string again, so the copies are held to
+    /// the size of the file. The real one uses a small part of that.
+    left: Cell<usize>,
+}
+
+impl Strings<'_> {
+    /// The string at `at`; -1 is no string.
+    fn bytes(&self, at: u32) -> Option<&[u8]> {
+        if at == u32::MAX {
+            return Some(&[]);
+        }
+        let mut r = Reader {
+            left: self.block.get(usize::try_from(at).ok()?..)?,
+        };
+        let len = usize::from(r.u16()?);
+        r.take(len)
     }
-    let mut r = Reader {
-        left: block.get(usize::try_from(at).ok()?..)?,
-    };
-    let len = usize::from(r.u16()?);
-    // One string of 64 KB named by every column would take the memory of
-    // many files this size; the real names are short.
-    if len > MAX_NAME {
-        return None;
+
+    fn copy(&self, bytes: &[u8]) -> Option<String> {
+        self.left.set(self.left.get().checked_sub(bytes.len())?);
+        Some(String::from_utf8_lossy(bytes).into_owned())
     }
-    Some(String::from_utf8_lossy(r.take(len)?).into_owned())
+
+    /// A name, refused when it is longer than any real one.
+    fn name(&self, at: u32) -> Option<String> {
+        let bytes = self.bytes(at)?;
+        (bytes.len() <= MAX_TEXT).then(|| self.copy(bytes))?
+    }
+
+    /// A note, cut short when it is long.
+    fn note(&self, at: u32) -> Option<String> {
+        let bytes = self.bytes(at)?;
+        match bytes.get(..MAX_TEXT) {
+            Some(start) if bytes.len() > MAX_TEXT => {
+                let start = self.copy(start)?;
+                Some(format!("{}...", start.trim_end_matches('\u{FFFD}')))
+            }
+            _ => self.copy(bytes),
+        }
+    }
+}
+
+/// `WEAPON_PERCENT_DAMAGE` as `Weapon percent damage`; a name that is not
+/// all capitals is left as it is.
+fn readable(name: &str) -> String {
+    if name.chars().any(|c| c.is_ascii_lowercase()) {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        out.push(match c {
+            '_' => ' ',
+            c if i == 0 => c,
+            c => c.to_ascii_lowercase(),
+        });
+    }
+    out
 }
 
 impl Definitions {
@@ -150,14 +224,89 @@ impl Definitions {
             None => return Err("the table definitions file is cut short".into()),
         }
         Self::tables(&mut r)
-            .map(|tables| Self { tables })
+            .map(|(tables, block)| Self {
+                tables,
+                uses: Self::uses(&mut r, &block).unwrap_or_default(),
+            })
             .ok_or_else(|| "the table definitions file is cut short or damaged".into())
     }
 
-    fn tables(r: &mut Reader) -> Option<HashMap<u32, Stored>> {
+    /// Which columns hold codes, joined with what the codes mean.
+    fn uses(r: &mut Reader, block: &Strings) -> Option<HashMap<(String, String), Vec<CodeUse>>> {
+        r.tag(b"EMAP")?;
+        let mut maps = Vec::new();
+        for _ in 0..r.count(30)? {
+            let _kind = r.u8()?;
+            let column = (block.name(r.u32()?)?, block.name(r.u32()?)?);
+            // -1 is "not an array".
+            let index = usize::from(r.u8()?);
+            let index = (index != 0xFF).then_some(index);
+            let list = block.name(r.u32()?)?;
+            let table = block.name(r.u32()?)?;
+            let when = (block.name(r.u32()?)?, block.name(r.u32()?)?);
+            r.skip(1, 4)?;
+            // A condition on another table cannot be looked up from a row.
+            if table.is_empty() || table == column.0 {
+                maps.push((column, index, list, (!when.0.is_empty()).then_some(when)));
+            }
+        }
+
+        r.tag(b"EDFS")?;
+        let mut lists: HashMap<String, Arc<Codes>> = HashMap::new();
+        for _ in 0..r.count(9)? {
+            let mut codes = Codes {
+                flags: r.u8()? == 0,
+                names: HashMap::new(),
+            };
+            let name = block.name(r.u32()?)?;
+            for _ in 0..r.count(24)? {
+                let value = i64::from_le_bytes(r.array()?);
+                let mut says = readable(&block.name(r.u32()?)?);
+                let note = block.note(r.u32()?)?;
+                let ranges = r.count(14)?;
+                r.skip(ranges, 14)?;
+                let builds = r.count(7)?;
+                r.skip(builds, 7)?;
+                // Meanings some builds had of their own are left out: which
+                // build a table is from is not known here.
+                if ranges > 0 || builds > 0 {
+                    continue;
+                }
+                if !note.is_empty() {
+                    says = if says.is_empty() {
+                        note
+                    } else {
+                        format!("{says} ({note})")
+                    };
+                }
+                if !says.is_empty() {
+                    codes.names.entry(value).or_insert(says);
+                }
+            }
+            lists.insert(name, Arc::new(codes));
+        }
+
+        let mut uses: HashMap<_, Vec<CodeUse>> = HashMap::new();
+        for (column, index, list, when) in maps {
+            if let Some(codes) = lists.get(&list) {
+                uses.entry(column).or_default().push(CodeUse {
+                    index,
+                    when,
+                    codes: Arc::clone(codes),
+                });
+            }
+        }
+        Some(uses)
+    }
+
+    fn tables<'a>(r: &mut Reader<'a>) -> Option<(HashMap<u32, Stored>, Strings<'a>)> {
         r.tag(b"STRB")?;
         let size = r.count(1)?;
-        let block = r.take(size)?;
+        let whole = r.left.len();
+        let block = Strings {
+            block: r.take(size)?,
+            left: Cell::new(whole),
+        };
         r.tag(b"TBLS")?;
         let count = r.count(12)?;
         r.skip(count, 12)?;
@@ -169,17 +318,17 @@ impl Definitions {
                 &mut Reader {
                     left: r.take(size)?,
                 },
-                block,
+                &block,
             )?;
             tables.insert(hash, table);
         }
-        Some(tables)
+        Some((tables, block))
     }
 
-    fn table(r: &mut Reader, block: &[u8]) -> Option<(u32, Stored)> {
+    fn table(r: &mut Reader, block: &Strings) -> Option<(u32, Stored)> {
         let hash = r.u32()?;
         r.skip(2, 4)?;
-        let name = string(block, r.u32()?)?;
+        let name = block.name(r.u32()?)?;
         let (column_count, layout_count) = (r.u16()?, r.u16()?);
         let mut columns = Vec::new();
         for _ in 0..column_count {
@@ -190,13 +339,15 @@ impl Definitions {
                 _ => return None,
             };
             r.skip(1, 1)?;
-            let name = string(block, r.u32()?)?;
-            let refers_to = string(block, r.u32()?)?;
-            r.skip(2, 4)?;
+            let name = block.name(r.u32()?)?;
+            let refers_to = block.name(r.u32()?)?;
+            r.skip(1, 4)?;
+            let comment = block.note(r.u32()?)?;
             columns.push(Base {
                 name,
                 kind,
                 refers_to,
+                comment,
             });
         }
         let mut layouts = Vec::new();
@@ -256,6 +407,12 @@ impl Definitions {
                     is_id: p.flags & 4 != 0,
                     is_parent: p.flags & 8 != 0,
                     refers_to: base.refers_to.clone(),
+                    comment: base.comment.clone(),
+                    codes: self
+                        .uses
+                        .get(&(table.name.clone(), base.name.clone()))
+                        .cloned()
+                        .unwrap_or_default(),
                 })
             })
             .collect::<Option<_>>()?;

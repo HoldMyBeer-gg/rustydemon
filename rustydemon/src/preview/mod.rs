@@ -45,6 +45,7 @@ mod frostbite_tex_tests;
 mod gawb;
 pub mod gear;
 pub mod geosets;
+pub mod glossary;
 pub mod gltf;
 #[cfg(test)]
 mod gltf_tests;

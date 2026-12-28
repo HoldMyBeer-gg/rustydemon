@@ -6,7 +6,12 @@ pub struct Writer {
     strings: Vec<u8>,
     tables: Vec<u8>,
     count: u32,
+    maps: Vec<Vec<u8>>,
+    codes: Vec<Vec<u8>>,
 }
+
+pub const FLAGS: u8 = 0;
+pub const ENUM: u8 = 1;
 
 pub struct Col {
     pub kind: u8,
@@ -77,6 +82,44 @@ impl Writer {
         self
     }
 
+    /// Says that `column` of `table` holds the codes called `codes`, when
+    /// the column in `when` has the value given.
+    pub fn map(
+        mut self,
+        kind: u8,
+        (table, column, index): (&str, &str, i8),
+        codes: &str,
+        when: Option<(&str, &str)>,
+    ) -> Self {
+        let (on, value) = when.unwrap_or(("", ""));
+        let mut b = vec![kind];
+        b.extend(self.text(table));
+        b.extend(self.text(column));
+        b.extend(index.to_le_bytes());
+        for s in [codes, if on.is_empty() { "" } else { table }, on, value, ""] {
+            b.extend(self.text(s));
+        }
+        self.maps.push(b);
+        self
+    }
+
+    /// Names codes: value, name, note, and whether for one build only.
+    pub fn codes(mut self, kind: u8, name: &str, all: &[(i64, &str, &str, bool)]) -> Self {
+        let mut b = vec![kind];
+        b.extend(self.text(name));
+        b.extend((all.len() as u32).to_le_bytes());
+        for (value, name, note, one_build) in all {
+            b.extend(value.to_le_bytes());
+            b.extend(self.text(name));
+            b.extend(self.text(note));
+            b.extend(0u32.to_le_bytes());
+            b.extend(u32::from(*one_build).to_le_bytes());
+            b.extend(vec![1; if *one_build { 7 } else { 0 }]);
+        }
+        self.codes.push(b);
+        self
+    }
+
     pub fn done(self) -> Vec<u8> {
         let mut f = b"BDBD\x01\0\0\0STRB".to_vec();
         f.extend((self.strings.len() as u32).to_le_bytes());
@@ -85,6 +128,13 @@ impl Writer {
         f.extend(self.count.to_le_bytes());
         f.extend(vec![0; self.count as usize * 12]);
         f.extend(&self.tables);
+        for (tag, list) in [(b"EMAP", &self.maps), (b"EDFS", &self.codes)] {
+            if !list.is_empty() {
+                f.extend(tag);
+                f.extend((list.len() as u32).to_le_bytes());
+                list.iter().for_each(|b| f.extend(b));
+            }
+        }
         f
     }
 }
@@ -208,4 +258,51 @@ fn a_column_number_past_the_columns_is_refused() {
         .table(1, "T", &COLS[..1], &[(&[5], &[(0, 32, 9)])])
         .done();
     assert!(Definitions::parse(&f).is_err());
+}
+
+/// One long string that every column names would take far more memory than
+/// the file that says so.
+#[test]
+fn a_string_named_over_and_over_is_refused() {
+    let long: &'static str = Box::leak("x".repeat(500).into_boxed_str());
+    let cols: Vec<_> = (0..5000)
+        .map(|_| Col {
+            kind: 0,
+            name: long,
+            refers_to: "",
+        })
+        .collect();
+    let mut w = Writer::default();
+    let at = w.text(long);
+    let mut f = w.table(1, "T", &cols, &[]).done();
+    // Point every name at the first copy and drop the others.
+    let name = |i: usize| i * 18;
+    let tabl = f.windows(4).rposition(|w| w == b"TABL").unwrap() + 8 + 20;
+    for i in 0..cols.len() {
+        f[tabl + name(i) + 2..][..4].copy_from_slice(&at);
+    }
+    let strings = u32::from_le_bytes(f[12..16].try_into().unwrap()) as usize;
+    let keep = 502;
+    // The table's own name and the notes sit past what is kept.
+    f[tabl - 8..tabl - 4].copy_from_slice(&[0xFF; 4]);
+    for i in 0..cols.len() {
+        f[tabl + name(i) + 14..][..4].copy_from_slice(&[0xFF; 4]);
+    }
+    f.drain(16 + keep..16 + strings);
+    f[12..16].copy_from_slice(&(keep as u32).to_le_bytes());
+    let e = Definitions::parse(&f).err();
+    assert!(e.is_some(), "{} bytes of file", f.len());
+}
+
+#[test]
+fn a_long_note_is_cut_and_not_refused() {
+    let long: &'static str = Box::leak("y".repeat(3000).into_boxed_str());
+    let f = Writer::default()
+        .table(1, "T", &COLS[..1], &[(&[5], &[(0, 32, 0)])])
+        .codes(ENUM, "Kinds", &[(1, "ONE", long, false)])
+        .map(ENUM, ("T", "ID", -1), "Kinds", None)
+        .done();
+    let t = Definitions::parse(&f).unwrap().find(1, 5).unwrap();
+    let says = &t.columns[0].codes[0].codes.names[&1];
+    assert!(says.starts_with("One (yyy") && says.len() < 600, "{says}");
 }

@@ -237,7 +237,8 @@ fn rows(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState, room: f32) {
                         .map(|c| if c.is_control() { ' ' } else { c })
                         .collect();
                     if !text.is_empty() {
-                        cell(ui, place(from, to, top), RichText::new(text));
+                        let at = cell(ui, place(from, to, top), RichText::new(&text));
+                        super::hint::show(at, &text, || grid.meaning(row, column));
                     }
                 }
             }
@@ -249,7 +250,8 @@ fn rows(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState, room: f32) {
             for &(column, from, to) in &columns {
                 if let Some(label) = labels.get(column) {
                     let text = RichText::new(*label).color(rd::RUNE_300);
-                    cell(ui, place(from, to, top), text).on_hover_text(*label);
+                    let at = cell(ui, place(from, to, top), text);
+                    super::hint::show(at, label, || grid.about(column));
                 }
             }
         });
@@ -266,8 +268,14 @@ fn values(ui: &mut egui::Ui, view: &TableView, state: &ViewState) {
             .spacing([12.0, 2.0])
             .show(ui, |ui| {
                 for (column, label) in grid.labels().enumerate() {
-                    ui.label(RichText::new(label).color(rd::FG_SECONDARY));
-                    ui.add(Label::new(RichText::new(grid.cell(row, column)).monospace()).wrap());
+                    let name = ui.label(RichText::new(label).color(rd::FG_SECONDARY));
+                    super::hint::show(name, label, || grid.about(column));
+                    // Said outright here, for a screen with no pointer.
+                    let mut said = grid.cell(row, column);
+                    if let Some(meaning) = grid.meaning(row, column) {
+                        said = format!("{said}: {meaning}");
+                    }
+                    ui.add(Label::new(RichText::new(said).monospace()).wrap());
                     ui.end_row();
                 }
             });

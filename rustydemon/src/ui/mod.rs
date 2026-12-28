@@ -1,6 +1,7 @@
 pub(crate) mod a11y;
 mod about;
 mod egg;
+pub(crate) mod hint;
 mod keynav;
 #[cfg(test)]
 mod keynav_tests;

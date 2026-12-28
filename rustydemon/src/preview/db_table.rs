@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::db2::Table;
-use super::db_defs::{Column, Definitions, Type};
+use super::db_defs::{CodeUse, Column, Definitions, Type};
+use super::glossary;
 
 /// FileDataID of the table that names spells.
 pub const SPELL_NAMES: u32 = 1990283;
@@ -44,6 +45,10 @@ struct Head {
     source: Source,
     show: Show,
     is_spell: bool,
+    /// The column's name in the definitions, without a place in an array.
+    name: String,
+    comment: String,
+    codes: Vec<CodeUse>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +154,7 @@ impl Grid {
             Some(k) => {
                 let mut field = 0usize;
                 for c in &k.columns {
+                    let first = grid.heads.len();
                     let (show, spell) = (Show::of(c), c.refers_to == "Spell");
                     if !c.outside {
                         // The id is taken from the row: a copied row still
@@ -164,6 +170,16 @@ impl Grid {
                     } else if c.is_parent {
                         grid.head(&c.name, Source::Parent, show, spell)?;
                     }
+                    for (i, head) in grid.heads.iter_mut().skip(first).enumerate() {
+                        head.name.clone_from(&c.name);
+                        head.comment.clone_from(&c.comment);
+                        head.codes = c
+                            .codes
+                            .iter()
+                            .filter(|u| u.index.is_none_or(|at| at == i))
+                            .cloned()
+                            .collect();
+                    }
                 }
             }
             None => {
@@ -177,11 +193,13 @@ impl Grid {
             }
         }
         // The game stores the spell a row belongs to last of all, where it
-        // is off the screen; what a row is about reads best at the front.
+        // is off the screen; what a row is about reads best at the front,
+        // and what people look it up for right after.
+        let topic = grid.topic();
         grid.heads.sort_by_key(|h| match h.source {
-            Source::Id => 0,
-            _ if h.is_spell && h.label == "SpellID" => 1,
-            _ => 2,
+            Source::Id => (0, 0),
+            _ if h.is_spell && h.name == "SpellID" => (1, 0),
+            _ => glossary::place(&topic, &h.name).map_or((3, 0), |p| (2, p)),
         });
         Ok(grid)
     }
@@ -195,6 +213,9 @@ impl Grid {
             source,
             show,
             is_spell: spell,
+            name: name.to_string(),
+            comment: String::new(),
+            codes: Vec::new(),
         });
         Ok(())
     }
@@ -221,6 +242,9 @@ impl Grid {
                     label: format!("{} name", h.label.strip_suffix("ID").unwrap_or(&h.label)),
                     show: Show::SpellName,
                     is_spell: false,
+                    name: String::new(),
+                    comment: String::new(),
+                    codes: Vec::new(),
                     source: h.source,
                 });
                 std::iter::once(h).chain(name)
@@ -277,6 +301,43 @@ impl Grid {
                 .cloned()
                 .unwrap_or_default(),
         }
+    }
+
+    /// What the code in a cell means, where the definitions say.
+    pub fn meaning(&self, row: usize, column: usize) -> Option<String> {
+        let head = self.heads.get(column)?;
+        if head.codes.is_empty() {
+            return None;
+        }
+        let value: i64 = self.say(row, head).parse().ok()?;
+        let used = head.codes.iter().find(|u| {
+            u.when.as_ref().is_none_or(|(name, value)| {
+                let other = self.heads.iter().find(|h| h.name == *name);
+                other.is_some_and(|h| self.say(row, h) == *value)
+            })
+        })?;
+        let names = &used.codes.names;
+        if !used.codes.flags || value == 0 {
+            return names.get(&value).cloned();
+        }
+        let set: Vec<String> = (0..63)
+            .map(|bit| 1i64 << bit)
+            .filter(|bit| value & bit != 0)
+            .map(|bit| names.get(&bit).cloned().unwrap_or(format!("0x{bit:X}")))
+            .collect();
+        (!set.is_empty()).then(|| set.join(", "))
+    }
+
+    /// What this table's columns are explained under.
+    fn topic(&self) -> String {
+        format!("wow.{}", self.name)
+    }
+
+    /// What a column holds, in plain words.
+    pub fn about(&self, column: usize) -> Option<&str> {
+        let head = self.heads.get(column)?;
+        glossary::explain(&self.topic(), &head.name)
+            .or_else(|| Some(head.comment.as_str()).filter(|c| !c.is_empty()))
     }
 
     /// The rows to show for a filter. A number finds the rows that hold
