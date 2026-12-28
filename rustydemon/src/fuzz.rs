@@ -5,7 +5,8 @@
 //! comes back, with a value or an error, whatever the bytes are.
 
 use crate::preview::{
-    adt_lite, d3_ani, d3_app, d3_stl, d3_tex, db2, dds, grp_format, m2, m2_anim, m2_lite, m3, pcx,
+    adt_lite, d3_ani, d3_app, d3_stl, d3_tex, db2, db_defs, db_table, dds, grp_format, m2, m2_anim,
+    m2_lite, m3, pcx,
 };
 
 pub fn d3_ani(data: &[u8]) {
@@ -48,6 +49,17 @@ pub fn m3(data: &[u8]) {
 
 pub fn db2(data: &[u8]) {
     let _ = db2::Table::parse_text(data, &[0, 1, 2, 3], &[1]);
+}
+
+/// The first half as a table, the second as definitions of it.
+pub fn db_defs(data: &[u8]) {
+    let _ = db_defs::Definitions::parse(data);
+    let (table, defs) = data.split_at(data.len() / 2);
+    let defs = db_defs::Definitions::parse(defs).ok();
+    if let Ok(grid) = db_table::Grid::read(table, defs.as_ref()) {
+        grid.matching("1");
+        let _ = grid.csv();
+    }
 }
 
 pub fn grp(data: &[u8]) {

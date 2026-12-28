@@ -83,6 +83,7 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     // mutate `app` while `sel` is borrowed.
     let mut override_change: Option<Option<usize>> = None;
     let mut open_model_window = false;
+    let mut open_table_window = false;
     let mut export_choice: Option<ExportChoice> = None;
     if sel.data.is_some() {
         // Only the viewers that can mean something in the open game.
@@ -132,6 +133,17 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
             let mut open = app.model_window_open;
             super::model_window::pane(ui, mesh, &mut open);
             open_model_window = open && !app.model_window_open;
+        }
+
+        if let Some(table) = &preview.table {
+            let name = match table.grid.name.as_str() {
+                "" => "Table",
+                name => name,
+            };
+            theme::section_label(ui, name);
+            let mut open = app.table_window_open;
+            super::table::pane(ui, table, &mut open);
+            open_table_window = open && !app.table_window_open;
         }
 
         // Text block (formatted summary or full text file). The outer
@@ -332,6 +344,9 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     if open_model_window {
         app.model_window_open = true;
     }
+    if open_table_window {
+        app.table_window_open = true;
+    }
 
     if let Some(new_override) = override_change {
         // Defer the actual swap to the next frame: dropping the old
@@ -470,6 +485,14 @@ pub fn apply_preview_override(
         }
         None => crate::preview::run(filename.as_deref(), &data, ctx, &siblings),
     };
+    let new_preview = new_preview.map(|mut p| {
+        crate::preview::db_preview::finish(
+            &mut p,
+            &app.spell_names,
+            handler_ref.map(|h| h.as_ref()),
+        );
+        p
+    });
 
     if let Some(sel) = app.selected.as_mut() {
         sel.preview_override = new_override;

@@ -133,6 +133,8 @@ pub struct CascExplorerApp {
     pub handler: Option<Arc<CascHandler>>,
     /// Creature skin lookup for `handler`'s archive, built on first use.
     pub creature_skins: crate::preview::creature_skins::Cache,
+    /// What the open archive calls its spells, read on first use.
+    pub spell_names: crate::preview::db_preview::Cache,
     /// The character tables of the open archive, read on first use.
     pub character_looks: crate::preview::character::Cache,
     /// Items the character in the preview is wearing, and what the set
@@ -204,6 +206,8 @@ pub struct CascExplorerApp {
     pub viewport3d_open: bool,
     /// Whether the model has a window of its own (see `ui::model_window`).
     pub model_window_open: bool,
+    /// Whether the data table has a window of its own (see `ui::table`).
+    pub table_window_open: bool,
 
     // ── About window ──────────────────────────────────────────────────────────
     pub about_open: bool,
@@ -266,6 +270,7 @@ impl CascExplorerApp {
         Self {
             handler: None,
             creature_skins: Default::default(),
+            spell_names: Default::default(),
             character_looks: Default::default(),
             worn_items: Vec::new(),
             worn_name: None,
@@ -295,6 +300,7 @@ impl CascExplorerApp {
             loading: false,
             viewport3d_open: false,
             model_window_open: false,
+            table_window_open: false,
             about_open: false,
             about_logo: None,
             dyslexia_friendly: false,
@@ -378,6 +384,7 @@ impl CascExplorerApp {
                 self.handler = Some(Arc::new(handler));
                 self.listings.clear();
                 self.creature_skins = Default::default();
+                self.spell_names = Default::default();
                 self.character_looks = Default::default();
                 self.search_results.clear();
                 self.selected = None;
@@ -485,6 +492,13 @@ impl CascExplorerApp {
                         };
                         sel.preview =
                             crate::preview::run(result.filename.as_deref(), &data, ctx, &siblings);
+                        if let Some(preview) = &mut sel.preview {
+                            crate::preview::db_preview::finish(
+                                preview,
+                                &self.spell_names,
+                                handler_ref.map(|h| h.as_ref()),
+                            );
+                        }
 
                         // If a PCX palette override is active, re-render the
                         // texture with it so SC1 assets that rely on external
@@ -545,6 +559,7 @@ impl CascExplorerApp {
         self.handler = None;
         self.listings.clear();
         self.creature_skins = Default::default();
+        self.spell_names = Default::default();
         self.character_looks = Default::default();
         self.search_results.clear();
         self.selected = None;
@@ -623,6 +638,17 @@ impl CascExplorerApp {
                 self.status = format!("Failed to read {}: {e}", path.display());
             }
         }
+    }
+
+    /// Use the table definitions in this file, and show the selected file
+    /// again with them.
+    pub fn load_table_definitions(&mut self, path: &std::path::Path) {
+        self.status = match crate::preview::db_preview::load(path) {
+            Ok(n) => format!("Loaded the column names of {n} tables."),
+            Err(e) => e,
+        };
+        self.spell_names = Default::default();
+        self.pending_preview_override = self.selected.as_ref().map(|s| s.preview_override);
     }
 
     pub fn load_listfile(&mut self, path: std::path::PathBuf) {
@@ -756,6 +782,29 @@ impl CascExplorerApp {
             // Static containers: load synchronously (fast path, no .idx).
             let data = handler.open_by_ckey(&ckey).map_err(|e| format!("{e}"));
             let _ = tx.send(BgResult::FileLoaded { result, data });
+            return;
+        }
+
+        // A data table exists once per language under one id, and parts of it
+        // can be locked with a key nobody has.  Take the installed language's
+        // copy, and what can be read of it.
+        let table = result
+            .filename
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".db2"))
+            .then_some(result.file_data_id)
+            .flatten();
+        if let Some(id) = table {
+            let (handler, cancel) = (Arc::clone(handler), self.cancel.clone());
+            std::thread::spawn(move || {
+                let data = handler
+                    .open_text_file_by_fdid_partial(id)
+                    .map(|f| f.data)
+                    .map_err(|e| format!("{e}"));
+                if !cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(BgResult::FileLoaded { result, data });
+                }
+            });
             return;
         }
 
@@ -936,6 +985,7 @@ impl eframe::App for CascExplorerApp {
         let content = crate::ui::draw(ui, self);
         crate::viewport3d::show_window(ctx, &mut self.viewport3d_open, content);
         crate::ui::model_window::show(ctx, self);
+        crate::ui::table::show_window(ctx, self);
     }
 }
 

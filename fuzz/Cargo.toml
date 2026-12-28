@@ -112,6 +112,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "db_defs"
+path = "fuzz_targets/db_defs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dds"
 path = "fuzz_targets/dds.rs"
 test = false

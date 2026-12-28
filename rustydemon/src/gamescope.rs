@@ -40,6 +40,8 @@ mod tests {
         assert!(crate::viewport(false).inner_size.is_some());
         let model = crate::ui::model_window::builder(true);
         assert_eq!(model.fullscreen, Some(true));
+        let table = crate::ui::table::builder(true);
+        assert_eq!(table.fullscreen, Some(true));
         assert_ne!(
             crate::ui::model_window::builder(false).fullscreen,
             Some(true)

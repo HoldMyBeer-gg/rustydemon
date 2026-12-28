@@ -30,6 +30,9 @@ pub mod d3_tex;
 #[cfg(test)]
 mod d3_tex_tests;
 pub mod db2;
+pub mod db_defs;
+pub mod db_preview;
+pub mod db_table;
 pub mod dds;
 #[cfg(test)]
 mod dds_tests;
@@ -42,6 +45,7 @@ mod frostbite_tex_tests;
 mod gawb;
 pub mod gear;
 pub mod geosets;
+pub mod glossary;
 pub mod gltf;
 #[cfg(test)]
 mod gltf_tests;
@@ -113,6 +117,8 @@ pub struct PreviewOutput {
     /// model's looks. When present the pane shows a dropdown and draws the
     /// chosen one in place of `mesh3d`.
     pub variants: Option<MeshVariants>,
+    /// A data table to show as rows and columns.
+    pub table: Option<db_table::TableView>,
     /// Whether the model is a character body, which armour can be put on.
     pub wearable: bool,
 }
@@ -254,6 +260,7 @@ impl PreviewOutput {
             extra_exports: vec![],
             mesh3d: None,
             variants: None,
+            table: None,
             wearable: false,
         }
     }
@@ -412,6 +419,7 @@ pub fn registry() -> Vec<Box<dyn PreviewPlugin>> {
         Box::new(frostbite_mesh::FrostbiteMeshPreview),
         Box::new(gawb::GawbPreview),
         Box::new(adt::AdtPreview),
+        Box::new(db_preview::Db2Preview),
         Box::new(pow::PowPreview),
         Box::new(vid::VidPreview),
         Box::new(audio::AudioPreview),

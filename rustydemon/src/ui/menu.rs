@@ -128,6 +128,19 @@ pub fn draw_menu(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
                         }
                     }
 
+                    let defs_btn = ui.button("Load Table Definitions…").on_hover_text(
+                        "Column names for World of Warcraft's data tables (all.bdbd).",
+                    );
+                    if defs_btn.clicked() {
+                        ui.close();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Table definitions", &["bdbd"])
+                            .pick_file()
+                        {
+                            app.load_table_definitions(&path);
+                        }
+                    }
+
                     // Always enabled: keys apply to the shared runtime table,
                     // so they can be loaded before or after opening an archive.
                     let keys_btn = ui.button("Load TACT Keys…").on_hover_text(
