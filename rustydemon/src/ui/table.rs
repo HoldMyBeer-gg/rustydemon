@@ -213,7 +213,7 @@ fn rows(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState, room: f32) {
                         egui::Role::Button,
                         true,
                         picked,
-                        format!("Show row {}", grid.cell(row, 0)),
+                        format!("Show row {}", grid.row_id(row).unwrap_or(0)),
                     )
                 });
                 let fill = if picked {
@@ -231,7 +231,7 @@ fn rows(ui: &mut egui::Ui, view: &TableView, state: &mut ViewState, room: f32) {
                 }
                 for &(column, from, to) in &columns {
                     let text: String = grid
-                        .cell(row, column)
+                        .shown(row, column)
                         .chars()
                         .take(CELL_CHARS)
                         .map(|c| if c.is_control() { ' ' } else { c })
@@ -262,7 +262,9 @@ fn values(ui: &mut egui::Ui, view: &TableView, state: &ViewState) {
     let grid = &view.grid;
     if let Some(row) = state.picked {
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("Row {}", grid.cell(row, 0))).color(rd::FG_PRIMARY));
+        ui.label(
+            RichText::new(format!("Row {}", grid.row_id(row).unwrap_or(0))).color(rd::FG_PRIMARY),
+        );
         egui::Grid::new("data_table_row")
             .num_columns(2)
             .spacing([12.0, 2.0])
@@ -459,8 +461,9 @@ mod tests {
         let v = TableView::new(Grid::read(&data, Some(&defs)).unwrap());
 
         let code = "Normalized weapon dmg";
+        let shown = "Normalized weapon dmg (121)";
         assert!(!says(&v, code));
-        let over = pointed_at(&v, "121");
+        let over = pointed_at(&v, shown);
         assert!(over.iter().any(|w| w == code), "{over:?}");
         let over = pointed_at(&v, "Effect");
         assert!(

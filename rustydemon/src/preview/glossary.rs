@@ -32,7 +32,7 @@ const TOPICS: &[Topic] = &[
             ("SpellID", "The spell this is a part of."),
             (
                 "Effect",
-                "What this part of the spell does, as a code. Point at a number for its name.",
+                "What this part of the spell does. The number is the game's own code for it.",
             ),
             (
                 "EffectBasePointsF",
@@ -44,7 +44,7 @@ const TOPICS: &[Topic] = &[
             ),
             (
                 "EffectBonusCoefficient",
-                "How much of your spell power is added to the amount. 0.429 is 42.9%.",
+                "How much of your spell power is added to damage, or of your healing power to a heal. 0.429 is 42.9%. It means nothing on an effect that does neither, which often says 1.",
             ),
             (
                 "BonusCoefficientFromAP",
@@ -60,7 +60,7 @@ const TOPICS: &[Topic] = &[
             ),
             (
                 "EffectAura",
-                "What this part leaves on its target, as a code. 0 when it leaves nothing.",
+                "What this part leaves on its target. 0 when it leaves nothing.",
             ),
             ("EffectAuraPeriod", "Time between ticks, in milliseconds."),
             (

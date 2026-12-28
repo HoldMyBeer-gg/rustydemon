@@ -51,6 +51,13 @@ struct Head {
     codes: Vec<CodeUse>,
 }
 
+impl Head {
+    /// Whether this is the spell the whole row belongs to.
+    fn is_owner(&self) -> bool {
+        self.is_spell && self.name == "SpellID"
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Source {
     Id,
@@ -196,10 +203,14 @@ impl Grid {
         // is off the screen; what a row is about reads best at the front,
         // and what people look it up for right after.
         let topic = grid.topic();
+        let of_spell = grid.heads.iter().any(Head::is_owner);
         grid.heads.sort_by_key(|h| match h.source {
+            // A row of a spell's table is known by the spell, and its own
+            // number is of no use to anyone.
+            Source::Id if of_spell => (2, 0),
             Source::Id => (0, 0),
-            _ if h.is_spell && h.name == "SpellID" => (1, 0),
-            _ => glossary::place(&topic, &h.name).map_or((3, 0), |p| (2, p)),
+            _ if h.is_owner() => (0, 0),
+            _ => glossary::place(&topic, &h.name).map_or((3, 0), |p| (1, p)),
         });
         Ok(grid)
     }
@@ -247,7 +258,13 @@ impl Grid {
                     codes: Vec::new(),
                     source: h.source,
                 });
-                std::iter::once(h).chain(name)
+                // The spell a row is about goes by its name first.
+                let (first, second) = if h.is_owner() {
+                    (name, Some(h))
+                } else {
+                    (Some(h), name)
+                };
+                first.into_iter().chain(second)
             })
             .collect();
     }
@@ -305,7 +322,11 @@ impl Grid {
 
     /// What the code in a cell means, where the definitions say.
     pub fn meaning(&self, row: usize, column: usize) -> Option<String> {
-        let head = self.heads.get(column)?;
+        Some(self.code(row, self.heads.get(column)?)?.0)
+    }
+
+    /// The meaning of a code, and whether it is a set of flags.
+    fn code(&self, row: usize, head: &Head) -> Option<(String, bool)> {
         if head.codes.is_empty() {
             return None;
         }
@@ -318,14 +339,35 @@ impl Grid {
         })?;
         let names = &used.codes.names;
         if !used.codes.flags || value == 0 {
-            return names.get(&value).cloned();
+            return Some((names.get(&value)?.clone(), used.codes.flags));
         }
         let set: Vec<String> = (0..63)
             .map(|bit| 1i64 << bit)
             .filter(|bit| value & bit != 0)
             .map(|bit| names.get(&bit).cloned().unwrap_or(format!("0x{bit:X}")))
             .collect();
-        (!set.is_empty()).then(|| set.join(", "))
+        (!set.is_empty()).then(|| (set.join(", "), true))
+    }
+
+    /// A cell as the screen has it.
+    pub fn shown(&self, row: usize, column: usize) -> String {
+        self.heads
+            .get(column)
+            .map(|h| self.in_words(row, h))
+            .unwrap_or_default()
+    }
+
+    /// What a cell says, with a code spelled out before its number.
+    fn in_words(&self, row: usize, head: &Head) -> String {
+        let said = self.say(row, head);
+        match self.code(row, head) {
+            Some((words, false)) if words != "None" => format!("{words} ({said})"),
+            _ => said,
+        }
+    }
+
+    pub fn row_id(&self, row: usize) -> Option<u32> {
+        self.table.rows.get(row).map(|r| r.id)
     }
 
     /// What this table's columns are explained under.
@@ -352,16 +394,18 @@ impl Grid {
         let heads: Vec<&Head> = self
             .heads
             .iter()
-            .filter(|h| number || matches!(h.show, Show::Text | Show::SpellName))
+            .filter(|h| {
+                let words = matches!(h.show, Show::Text | Show::SpellName);
+                number || words || !h.codes.is_empty()
+            })
             .collect();
         (0..self.len())
             .filter(|&row| {
                 heads.iter().any(|h| {
-                    let said = self.say(row, h);
                     if number {
-                        said == filter
+                        self.say(row, h) == filter
                     } else {
-                        said.to_lowercase().contains(&filter)
+                        self.in_words(row, h).to_lowercase().contains(&filter)
                     }
                 })
             })
@@ -468,7 +512,7 @@ impl Grid {
             .map(|h| {
                 (0..self.len().min(200))
                     .chain(self.len().saturating_sub(200)..self.len())
-                    .map(|row| self.say(row, h).chars().take(40).count())
+                    .map(|row| self.in_words(row, h).chars().take(40).count())
                     .chain([h.label.chars().count()])
                     .max()
                     .unwrap_or(0)

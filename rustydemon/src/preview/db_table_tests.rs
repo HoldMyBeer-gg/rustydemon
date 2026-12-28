@@ -82,7 +82,7 @@ fn cell(g: &Grid, row: usize, label: &str) -> String {
 }
 
 #[test]
-fn the_id_and_the_spell_come_first_and_arrays_have_one_column_each() {
+fn the_spell_comes_first_and_arrays_have_one_column_each() {
     let g = grid();
     assert_eq!(g.name, "SpellEffect");
     assert_eq!(g.note, None);
@@ -90,9 +90,9 @@ fn the_id_and_the_spell_come_first_and_arrays_have_one_column_each() {
     assert_eq!(
         labels,
         [
-            "ID",
-            "SpellID",
             "Spell name",
+            "SpellID",
+            "ID",
             "Coefficient",
             "Tiny",
             "Looks",
@@ -409,4 +409,35 @@ fn a_long_text_does_not_make_its_column_wide() {
     let (data, defs) = named("A spell with a very long name that goes on and on");
     let g = Grid::read(&data, Some(&defs)).unwrap();
     assert_eq!(g.fresh_state().widths[1], 26);
+}
+
+/// The table reads without pointing at anything, and by either name.
+#[test]
+fn a_code_is_shown_in_words_with_its_number() {
+    let bytes = named_columns()
+        .map(ENUM, ("SpellEffect", "Common", -1), "Kinds", None)
+        .map(FLAGS, ("SpellEffect", "Mask", 1), "Bits", None)
+        .codes(
+            ENUM,
+            "Kinds",
+            &[(7, "WEAPON_DAMAGE", "", false), (99, "None", "", false)],
+        )
+        .codes(FLAGS, "Bits", &[(2, "SECOND", "", false)])
+        .done();
+    let g = Grid::read(&table(), Some(&Definitions::parse(&bytes).unwrap())).unwrap();
+    let at = |l: &str| g.labels().position(|x| x == l).unwrap();
+    assert_eq!(g.shown(0, at("Common")), "Weapon damage (7)");
+    // Nothing gained by spelling out that there is nothing.
+    assert_eq!(g.shown(1, at("Common")), "99");
+    // Flags can be many: those stay a number to point at.
+    assert_eq!(g.shown(0, at("Mask_1")), "2");
+    assert_eq!(g.shown(0, at("Coefficient")), "0.429");
+    assert_eq!(g.shown(0, 99), "");
+    assert_eq!(g.matching("weapon"), [0]);
+    assert_eq!(g.matching("7"), [0]);
+    assert_eq!(g.row_id(1), Some(20));
+    assert_eq!(g.row_id(9), None);
+    // An export keeps the number a program can use.
+    let csv = String::from_utf8(g.csv().unwrap()).unwrap();
+    assert!(!csv.contains("Weapon damage"), "{csv}");
 }
