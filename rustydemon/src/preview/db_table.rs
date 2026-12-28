@@ -472,7 +472,7 @@ impl Grid {
                     .chain([h.label.chars().count()])
                     .max()
                     .unwrap_or(0)
-                    .clamp(4, 40)
+                    .clamp(4, 26.max(h.label.chars().count().min(40)))
             })
             .collect()
     }

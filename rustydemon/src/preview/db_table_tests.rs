@@ -402,3 +402,11 @@ fn the_damage_comes_before_the_rest() {
         ]
     );
 }
+
+/// One long name must not push the numbers off the screen.
+#[test]
+fn a_long_text_does_not_make_its_column_wide() {
+    let (data, defs) = named("A spell with a very long name that goes on and on");
+    let g = Grid::read(&data, Some(&defs)).unwrap();
+    assert_eq!(g.fresh_state().widths[1], 26);
+}

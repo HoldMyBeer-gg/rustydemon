@@ -96,7 +96,8 @@ character viewer; their models still open in the same window.
   [Character Viewer](#character-viewer-wow) above.
 - **WoW data tables** - open a `.db2` file as rows and columns: spell costs,
   coefficients, stat tables. Filter by a number or a word, pick a row to list
-  its values, and export as CSV. Column names come from the community's
+  its values, point at a code or a column to see what it means, and export
+  as CSV. Column names come from the community's
   [WoWDBDefs](https://github.com/wowdev/WoWDBDefs): download `all.bdbd` and
   load it once with **File > Load Table Definitions...**. Tables with
   variable-size records, such as spell descriptions, are not read yet.

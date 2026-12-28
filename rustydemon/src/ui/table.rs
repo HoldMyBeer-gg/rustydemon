@@ -393,4 +393,81 @@ mod tests {
         });
         assert!(all.iter().any(|w| w == NOTHING), "{all:?}");
     }
+
+    /// What is on screen once the pointer has rested on the text `at`.
+    fn pointed_at(view: &TableView, at: &str) -> Vec<String> {
+        use crate::ui::a11y::testing::frame_in;
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 1.0;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            frame_in(&ctx, input, |ui| pane(ui, view, &mut false)).nodes
+        };
+        let text = |n: &egui::accesskit::Node| n.label().or(n.value()).map(str::to_owned);
+        frame(vec![]);
+        let spot = frame(vec![])
+            .iter()
+            .find(|(_, n)| text(n).as_deref() == Some(at))
+            .and_then(|(_, n)| n.bounds())
+            .expect("on screen");
+        let spot = pos2(spot.x0 as f32 + 4.0, (spot.y0 + spot.y1) as f32 / 2.0);
+        frame(vec![egui::Event::PointerMoved(spot)]);
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![]).iter().filter_map(|(_, n)| text(n)).collect()
+    }
+
+    #[test]
+    fn pointing_at_a_code_or_a_column_says_what_it_means() {
+        use crate::preview::db_defs::tests::{Col, Writer, ENUM, IS_ID, OUTSIDE};
+        let col = |name| Col {
+            kind: 0,
+            name,
+            refers_to: "",
+        };
+        let mut places = vec![(OUTSIDE | IS_ID, 32, 0), (0, 32, 1)];
+        places.extend([(0, 32, 2); 5]);
+        let defs = Writer::default()
+            .table(
+                0x1111_1111,
+                "SpellEffect",
+                &[col("ID"), col("Effect"), col("Other")],
+                &[(&[0xABCD_0123], &places)],
+            )
+            .map(ENUM, ("SpellEffect", "Effect", -1), "Kinds", None)
+            .codes(ENUM, "Kinds", &[(121, "NORMALIZED_WEAPON_DMG", "", false)])
+            .done();
+        let data = file(
+            HAS_ID_LIST,
+            &[Section {
+                key: 0,
+                records: vec![record(121, 7, 1, 0, 0)],
+                ids: vec![900_000],
+                copies: vec![],
+                parents: vec![],
+                strings: vec![],
+            }],
+        );
+        let defs = crate::preview::db_defs::Definitions::parse(&defs).unwrap();
+        let v = TableView::new(Grid::read(&data, Some(&defs)).unwrap());
+
+        let code = "Normalized weapon dmg";
+        assert!(!says(&v, code));
+        let over = pointed_at(&v, "121");
+        assert!(over.iter().any(|w| w == code), "{over:?}");
+        let over = pointed_at(&v, "Effect");
+        assert!(
+            over.iter().any(|w| w.starts_with("What this part")),
+            "{over:?}"
+        );
+        let over = pointed_at(&v, "900000");
+        assert!(!over.iter().any(|w| w == code), "{over:?}");
+    }
 }
