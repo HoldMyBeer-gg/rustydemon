@@ -17,7 +17,7 @@ fn mesh(name: &str, faces: u16, pieces: Vec<Piece>) -> Mesh {
         name: name.into(),
         positions: (0..vertices).map(|i| [i as f32, 2.0, 3.0]).collect(),
         uvs: vec![[0.5, 0.25]; vertices],
-        indices: (0..faces * 3).collect(),
+        indices: (0..u32::from(faces) * 3).collect(),
         pieces,
         ..Default::default()
     }
@@ -71,6 +71,25 @@ fn meshes_are_joined_and_each_piece_is_a_batch() {
     assert_eq!(cpu.uvs.len(), 9);
     assert_eq!(cpu.indices, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(batches(&cpu), [(0, 3, 0), (3, 3, 1), (6, 3, 1)]);
+}
+
+/// A mesh of more than 65,536 vertices names them with numbers two
+/// bytes cannot hold.
+#[test]
+fn a_mesh_past_65536_vertices_keeps_every_triangle() {
+    let faces = 21_846;
+    let m = model(
+        &["skin"],
+        vec![
+            mesh("teeth", 1, vec![piece(0, 1, 0)]),
+            mesh("hall", faces, vec![piece(0, faces.into(), 0)]),
+        ],
+    );
+    let cpu = cpu_mesh(&m).unwrap();
+    assert_eq!(cpu.positions.len(), 3 + 65_538);
+    assert_eq!(cpu.indices.len(), 3 + 65_538);
+    assert_eq!(cpu.indices.last(), Some(&65_540));
+    assert_eq!(batches(&cpu), [(0, 3, 0), (3, 65_538, 0)]);
 }
 
 /// The game's up is Y and a figure faces +Z; the viewport's up is Z.

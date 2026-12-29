@@ -95,7 +95,11 @@ fn cpu_mesh(model: &Model) -> Result<Mesh3dCpu, String> {
             continue;
         }
         let count = mesh.positions.len();
-        if let Some(bad) = mesh.indices.iter().find(|&&i| usize::from(i) >= count) {
+        if let Some(bad) = mesh
+            .indices
+            .iter()
+            .find(|&&i| usize::try_from(i).map_or(true, |i| i >= count))
+        {
             return Err(format!(
                 "mesh {} points at vertex {bad} of {count}",
                 mesh.name
@@ -107,7 +111,7 @@ fn cpu_mesh(model: &Model) -> Result<Mesh3dCpu, String> {
         cpu.batches
             .extend(batches(mesh, start, model.materials.len()));
         cpu.indices
-            .extend(mesh.indices.iter().map(|&i| base.saturating_add(i.into())));
+            .extend(mesh.indices.iter().map(|&i| base.saturating_add(i)));
         cpu.positions
             .extend(mesh.positions.iter().copied().map(stand_up));
         if textured(mesh) {

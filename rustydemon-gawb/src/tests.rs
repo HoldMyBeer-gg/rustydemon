@@ -54,7 +54,10 @@ struct Made {
     vertex_size: Option<u32>,
     vertex_count: Option<u32>,
     index_count: Option<u32>,
-    indices: Vec<u16>,
+    indices: Vec<u32>,
+    /// How many vertices the mesh really has, the four of `POSITIONS`
+    /// over and over.
+    vertices: usize,
     pieces: Vec<(u32, u32, u32)>,
     piece_count: Option<u16>,
     materials: Vec<&'static str>,
@@ -71,6 +74,7 @@ impl Default for Made {
             vertex_count: None,
             index_count: None,
             indices: vec![0, 1, 2, 2, 1, 3],
+            vertices: POSITIONS.len(),
             pieces: vec![(0, 1, 0), (1, 1, 1)],
             piece_count: None,
             materials: vec!["default", "defaultMirror"],
@@ -119,13 +123,19 @@ fn build(m: &Made) -> Vec<u8> {
     let material_table_at = out.len();
     out.resize(material_table_at + 8 * m.materials.len(), 0);
     let vertices_at = out.len();
-    for (p, uv) in POSITIONS.iter().zip(UVS) {
+    for (p, uv) in POSITIONS.iter().zip(UVS).cycle().take(m.vertices) {
         out.extend_from_slice(&vertex(m.flags, *p, uv));
     }
-    let real_size = (out.len() - vertices_at) / POSITIONS.len();
+    let real_size = (out.len() - vertices_at) / m.vertices;
     let indices_at = out.len();
+    // A mesh with more vertices than two bytes can number keeps four
+    // bytes to an index.
     for i in &m.indices {
-        out.extend_from_slice(&i.to_le_bytes());
+        if m.vertices > 0x1_0000 {
+            out.extend_from_slice(&i.to_le_bytes());
+        } else {
+            out.extend_from_slice(&(*i as u16).to_le_bytes());
+        }
     }
     let name_at = out.len();
     out.extend_from_slice(b"head_human_bfn_lana_a02\0");
@@ -145,7 +155,7 @@ fn build(m: &Made) -> Vec<u8> {
     put(&mut out, mesh_at + 0x10, &m.flags.to_le_bytes());
     let size = m.vertex_size.unwrap_or(real_size as u32);
     put(&mut out, mesh_at + 0x14, &size.to_le_bytes());
-    let count = m.vertex_count.unwrap_or(POSITIONS.len() as u32);
+    let count = m.vertex_count.unwrap_or(m.vertices as u32);
     put(&mut out, mesh_at + 0x18, &count.to_le_bytes());
     let index_count = m.index_count.unwrap_or(m.indices.len() as u32);
     put(&mut out, mesh_at + 0x1c, &index_count.to_le_bytes());
@@ -424,12 +434,77 @@ fn a_name_with_no_end_is_refused() {
 
 #[test]
 fn a_triangle_that_names_a_vertex_the_mesh_lacks_is_refused() {
-    for bad in [4u16, 5, u16::MAX] {
+    for bad in [4u32, 5, u32::from(u16::MAX)] {
         let made = Made {
             indices: vec![0, 1, 2, 2, 1, bad],
             ..Made::default()
         };
         assert!(parse(&build(&made)).is_err(), "{bad}");
+    }
+}
+
+/// A mesh of bare positions with this many vertices and two triangles.
+fn big(vertices: usize, last: u32) -> Made {
+    Made {
+        flags: 0x001,
+        vertices,
+        indices: vec![0, 1, 2, 2, 1, last],
+        ..Made::default()
+    }
+}
+
+fn indices_of(bytes: &[u8]) -> Vec<u32> {
+    let m = parse(bytes).expect("a model");
+    m.meshes[0].indices.clone()
+}
+
+/// Two bytes number 65,536 vertices.  The game's meshes with more keep
+/// four bytes to an index: all 12 such meshes in a whole install do, and
+/// none with fewer does.
+#[test]
+fn a_mesh_past_65536_vertices_has_four_byte_indices() {
+    let bytes = build(&big(0x1_0001, 0x1_0000));
+    assert_eq!(indices_of(&bytes), [0, 1, 2, 2, 1, 0x1_0000]);
+    assert_eq!(
+        parse(&bytes).expect("a model").meshes[0].positions.len(),
+        0x1_0001
+    );
+}
+
+#[test]
+fn a_mesh_of_65536_vertices_has_two_byte_indices() {
+    let bytes = build(&big(0x1_0000, 0xffff));
+    assert_eq!(indices_of(&bytes), [0, 1, 2, 2, 1, 0xffff]);
+}
+
+#[test]
+fn a_four_byte_index_past_the_vertices_is_refused() {
+    for bad in [0x1_0001u32, 0x2_0000, u32::MAX] {
+        assert!(parse(&build(&big(0x1_0001, bad))).is_err(), "{bad}");
+    }
+}
+
+/// Four bytes to an index take twice the room: a count that fits as two
+/// bytes each must not be read past the end of the file as four.
+#[test]
+fn four_byte_indices_that_run_past_the_file_are_refused() {
+    // No materials, so the indices are the last thing the file needs.
+    let made = Made {
+        materials: Vec::new(),
+        ..big(0x1_0001, 0x1_0000)
+    };
+    let whole = build(&made);
+    // The names follow the indices; cut the file inside the last index.
+    let mesh_name = b"head_human_bfn_lana_a02\0";
+    let names_at = whole
+        .windows(mesh_name.len())
+        .position(|w| w == mesh_name)
+        .expect("the name");
+    for cut in [1, 2, 3, 4, 13] {
+        let mut bytes = whole[..names_at - cut].to_vec();
+        // Point the name at the magic so only the indices are short.
+        put(&mut bytes, MESH_AT, &0u64.to_le_bytes());
+        assert!(parse(&bytes).is_err(), "cut {cut}");
     }
 }
 

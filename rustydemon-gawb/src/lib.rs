@@ -31,7 +31,8 @@
 //!   0x1c u32  indices, three to a triangle
 //!   0x20 u64  offset of the vertices
 //!   0x28 u64  offset of the pieces
-//!   0x30 u64  offset of the indices, a u16 each
+//!   0x30 u64  offset of the indices: a u16 each, or a u32 each in a
+//!             mesh of more than 65,536 vertices
 //!   0x38 u64  offset of the bones
 //!
 //! piece, 0x30 bytes
@@ -79,6 +80,10 @@ pub enum GawbError {
 pub const MAX_PARTS: u16 = 1024;
 /// The longest name read.
 pub const MAX_NAME: usize = 256;
+
+/// The most vertices two bytes can number.  A mesh with more keeps four
+/// bytes to an index.
+const MAX_NARROW_VERTICES: u32 = 0x1_0000;
 
 const MAGIC: &[u8; 4] = b"GAWB";
 const MESH_HEADER_LEN: usize = 0x40;
@@ -128,7 +133,7 @@ pub struct Mesh {
     /// The bones those weights are for, numbered within the mesh.
     pub joints: Vec<[u8; 4]>,
     /// Three to a triangle, each below the number of vertices.
-    pub indices: Vec<u16>,
+    pub indices: Vec<u32>,
     pub pieces: Vec<Piece>,
 }
 
@@ -299,16 +304,27 @@ fn read_mesh(data: &[u8], header: &[u8]) -> Result<Mesh, GawbError> {
     if index_count.checked_rem(3) != Some(0) {
         return Err(bad("a mesh's indices do not make whole triangles"));
     }
-    let indices = span(data, indices_at, index_total, 2)
+    // Nothing in the header says how wide an index is.  In a whole
+    // install the 12 meshes of more than 65,536 vertices keep four bytes
+    // to an index and every other mesh keeps two; the largest of those
+    // has 65,487 vertices.
+    let wide = vertex_count > MAX_NARROW_VERTICES;
+    let width = if wide { 4 } else { 2 };
+    let indices = span(data, indices_at, index_total, width)
         .ok_or_else(|| bad("a mesh's indices lie outside the file"))?;
-    let (pairs, _) = indices.as_chunks::<2>();
-    for pair in pairs {
-        let index = u16::from_le_bytes(*pair);
-        if u32::from(index) >= vertex_count {
-            return Err(bad("a triangle names a vertex the mesh lacks"));
-        }
-        mesh.indices.push(index);
+    let read: Vec<u32> = if wide {
+        let (rows, _) = indices.as_chunks::<4>();
+        rows.iter().map(|row| u32::from_le_bytes(*row)).collect()
+    } else {
+        let (rows, _) = indices.as_chunks::<2>();
+        rows.iter()
+            .map(|row| u32::from(u16::from_le_bytes(*row)))
+            .collect()
+    };
+    if read.iter().any(|index| *index >= vertex_count) {
+        return Err(bad("a triangle names a vertex the mesh lacks"));
     }
+    mesh.indices = read;
 
     let pieces = span(data, pieces_at, usize::from(piece_count), PIECE_LEN)
         .ok_or_else(|| bad("a mesh's pieces lie outside the file"))?;
