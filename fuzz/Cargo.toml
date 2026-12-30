@@ -19,6 +19,7 @@ rustydemon-mdx = { path = "../rustydemon-mdx" }
 rustydemon-messiah = { path = "../rustydemon-messiah" }
 rustydemon-mpk = { path = "../rustydemon-mpk" }
 rustydemon-myp = { path = "../rustydemon-myp" }
+rustydemon-oodle = { path = "../rustydemon-oodle" }
 
 # A workspace of its own: the fuzz targets need the nightly toolchain, and
 # the main workspace builds on stable.
@@ -366,6 +367,13 @@ bench = false
 [[bin]]
 name = "text"
 path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oodle_kraken"
+path = "fuzz_targets/oodle_kraken.rs"
 test = false
 doc = false
 bench = false
