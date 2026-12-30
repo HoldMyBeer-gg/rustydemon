@@ -9,6 +9,7 @@ members = [
     "rustydemon-messiah",
     "rustydemon-mpk",
     "rustydemon-myp",
+    "rustydemon-unreal",
     "rustydemon-oodle",
     "rustydemon",
     "rustydemon-cli",

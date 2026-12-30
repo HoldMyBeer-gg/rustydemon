@@ -4019,6 +4019,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustydemon-unreal"
+version = "0.11.0"
+dependencies = [
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

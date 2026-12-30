@@ -3838,6 +3838,7 @@ dependencies = [
  "rustydemon-mpk",
  "rustydemon-myp",
  "rustydemon-oodle",
+ "rustydemon-unreal",
 ]
 
 [[package]]
@@ -3906,6 +3907,13 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-oodle"
+version = "0.11.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rustydemon-unreal"
 version = "0.11.0"
 dependencies = [
  "thiserror 2.0.21",
