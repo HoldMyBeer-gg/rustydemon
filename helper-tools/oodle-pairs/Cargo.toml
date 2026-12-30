@@ -1,0 +1,14 @@
+[package]
+name = "oodle-pairs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Makes test pairs for rustydemon-oodle by calling an Oodle library the user supplies"
+
+[dependencies]
+libloading = "0.8"
+sha2 = "0.10"
+
+# A workspace of its own: it is a tool for a developer with an Oodle
+# library to hand, and no part of what the project builds or ships.
+[workspace]
