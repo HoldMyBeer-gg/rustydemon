@@ -1,7 +1,8 @@
 //! Reader for the `.pak` archives of Unreal Engine 4 games.
 //!
 //! A pak is read from its end.  The last bytes are a footer of a fixed
-//! size, which says where the index is.  The index lists the files.
+//! size, which says where the index is.  The index lists the files: see
+//! [`index`] for its layout.  [`Pak`] does all of it.
 //!
 //! ## Footer
 //!
@@ -27,11 +28,16 @@
 )]
 #![forbid(unsafe_code)]
 
-mod footer;
-mod key;
+mod bytes;
+pub mod footer;
+pub mod index;
+pub(crate) mod key;
+pub mod pak;
 
 pub use footer::{Dialect, Footer};
+pub use index::{Entry, File, IndexHeader, Region};
 pub use key::Key;
+pub use pak::Pak;
 
 /// What can go wrong reading a pak.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +48,14 @@ pub enum PakError {
     NotAPak,
     #[error("pak version {0} is not one this reader knows")]
     UnsupportedVersion(u32),
+    #[error("this pak is encrypted and no key was given")]
+    KeyNeeded,
+    #[error("the key does not open this pak")]
+    WrongKey,
+    #[error("an index of {0} bytes is larger than this reader will load")]
+    TooLarge(u64),
+    #[error("this reader does not handle {0}")]
+    Unsupported(String),
     #[error("pak is truncated or malformed: {0}")]
     Malformed(String),
 }

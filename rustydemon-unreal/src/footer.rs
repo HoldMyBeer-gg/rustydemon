@@ -1,6 +1,6 @@
 //! The footer at the end of a pak.
 
-use crate::PakError;
+use crate::{bytes::Bytes, PakError};
 
 /// A game's own layout of the pak footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,37 +59,31 @@ impl Dialect {
         }
     }
 
+    /// The size of the longest footer of any dialect.
+    pub(crate) const LONGEST_FOOTER: u64 = 222;
+
+    /// How many bytes the record in front of a file's data takes.
+    ///
+    /// The record repeats the entry: offset, two sizes, method, SHA-1,
+    /// the blocks of a compressed file, a flag byte and the block size.
+    pub fn record_size(self, entry: &crate::Entry) -> u64 {
+        let extra = match self {
+            Dialect::Stock => 0,
+            Dialect::TorchlightInfinite => 1,
+        };
+        let blocks = match entry.method {
+            0 => 0,
+            _ => u64::try_from(entry.blocks.len())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(16)
+                .saturating_add(4),
+        };
+        53u64.saturating_add(extra).saturating_add(blocks)
+    }
+
     /// How many bytes the footer takes at the end of the file.
     pub const fn footer_size(self) -> usize {
         HEAD.saturating_add(self.extra()).saturating_add(REST)
-    }
-}
-
-/// A run of bytes read front to back, never past its end.
-struct Bytes<'a>(&'a [u8]);
-
-impl<'a> Bytes<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], PakError> {
-        let (head, rest) = self
-            .0
-            .split_at_checked(n)
-            .ok_or_else(|| PakError::Malformed("footer is cut short".into()))?;
-        self.0 = rest;
-        Ok(head)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], PakError> {
-        self.take(N)?
-            .try_into()
-            .map_err(|_| PakError::Malformed("footer is cut short".into()))
-    }
-
-    fn u32(&mut self) -> Result<u32, PakError> {
-        Ok(u32::from_le_bytes(self.array()?))
-    }
-
-    fn u64(&mut self) -> Result<u64, PakError> {
-        Ok(u64::from_le_bytes(self.array()?))
     }
 }
 
@@ -142,7 +136,7 @@ impl Footer {
     }
 
     fn read(dialect: Dialect, footer: &[u8], file_len: u64) -> Result<Self, PakError> {
-        let mut b = Bytes(footer);
+        let mut b = Bytes::new(footer);
         let key_id = b.array()?;
         let index_encrypted = match b.take(1)? {
             [0] => false,
@@ -202,6 +196,40 @@ impl Footer {
             index_sha1,
             methods,
         })
+    }
+}
+
+/// Builders of made-up footers, for tests.
+#[cfg(any(test, feature = "fixture"))]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+pub mod fixture {
+    use super::{Dialect, NAMES, NAME_LEN};
+
+    /// A footer as a game would write it.
+    pub fn footer(
+        dialect: Dialect,
+        encrypted: bool,
+        offset: u64,
+        size: u64,
+        methods: &[&str],
+    ) -> Vec<u8> {
+        let mut b = vec![0; 16];
+        b.push(u8::from(encrypted));
+        b.extend(dialect.magic().to_le_bytes());
+        b.extend(dialect.version().to_le_bytes());
+        b.extend(vec![0; dialect.extra()]);
+        b.extend(offset.to_le_bytes());
+        b.extend(size.to_le_bytes());
+        b.extend([0; 20]);
+        for i in 0..NAMES {
+            let mut name = methods
+                .get(i)
+                .map(|m| m.as_bytes().to_vec())
+                .unwrap_or_default();
+            name.resize(NAME_LEN, 0);
+            b.extend(name);
+        }
+        b
     }
 }
 
@@ -293,6 +321,8 @@ mod tests {
 
     #[test]
     fn the_two_layouts_differ_by_one_byte() {
+        let longest = Dialect::ALL.iter().map(|d| d.footer_size()).max().unwrap();
+        assert_eq!(Dialect::LONGEST_FOOTER, longest as u64);
         assert_eq!(Dialect::Stock.footer_size(), 221);
         assert_eq!(Dialect::TorchlightInfinite.footer_size(), 222);
     }
