@@ -3837,6 +3837,7 @@ dependencies = [
  "rustydemon-messiah",
  "rustydemon-mpk",
  "rustydemon-myp",
+ "rustydemon-oodle",
 ]
 
 [[package]]
@@ -3900,6 +3901,13 @@ version = "0.11.0"
 dependencies = [
  "flate2",
  "ruzstd",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rustydemon-oodle"
+version = "0.11.0"
+dependencies = [
  "thiserror 2.0.21",
 ]
 
