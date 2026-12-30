@@ -4086,7 +4086,9 @@ name = "rustydemon-unreal"
 version = "0.11.0"
 dependencies = [
  "aes",
+ "flate2",
  "hex-literal",
+ "rustydemon-oodle",
  "thiserror 2.0.18",
 ]
 

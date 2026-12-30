@@ -11,7 +11,7 @@
 # Publish order (each after what it depends on):
 #   rustydemon-blp2, rustydemon-gr2, rustydemon-mpk, rustydemon-mdx, rustydemon-messiah
 #   (needs mpk), rustydemon-frostbite, rustydemon-myp, rustydemon-gawb, rustydemon-oodle,
-#   rustydemon-lib (needs mpk, messiah and frostbite)
+#   rustydemon-unreal (needs oodle), rustydemon-lib (needs mpk, messiah and frostbite)
 #
 # The GUI (rustydemon) and CLI (rustydemon-cli) ship as release binaries, not
 # through crates.io.
@@ -86,6 +86,7 @@ publish rustydemon-frostbite
 publish rustydemon-myp
 publish rustydemon-gawb
 publish rustydemon-oodle
+publish rustydemon-unreal
 publish rustydemon-lib
 
 info "Done. Push the commit and tag with:"

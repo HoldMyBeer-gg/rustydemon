@@ -3,8 +3,9 @@
 Reads the `.pak` archives of Unreal Engine 4 games.
 
 It opens a pak, decrypts its index, lists every file with a path that stays
-under the game's folder, and reads the files that are stored as they are.
-Compressed files are listed but not unpacked yet.
+under the game's folder, and reads a file's bytes, decrypted and unpacked.
+Files compressed with Oodle Kraken or zlib are unpacked; a file that uses
+another method is listed and gives an error naming the method when read.
 
 Two layouts are known: the engine's own for 4.26, and the one Torchlight:
 Infinite uses, which has its own magic number and one more byte in the
@@ -25,4 +26,10 @@ if let Some(entry) = first {
     println!("{} bytes read", bytes.len());
 }
 # Ok::<(), rustydemon_unreal::PakError>(())
+```
+
+The `unpak` example lists a pak or writes one file out of it:
+
+```text
+cargo run --release -p rustydemon-unreal --example unpak -- pakchunk0-WindowsNoEditor.pak
 ```

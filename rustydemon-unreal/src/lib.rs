@@ -54,6 +54,8 @@ pub enum PakError {
     WrongKey,
     #[error("an index of {0} bytes is larger than this reader will load")]
     TooLarge(u64),
+    #[error("a file's data did not unpack: {0}")]
+    Decompress(String),
     #[error("this reader does not handle {0}")]
     Unsupported(String),
     #[error("pak is truncated or malformed: {0}")]

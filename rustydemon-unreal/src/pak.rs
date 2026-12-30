@@ -126,53 +126,139 @@ impl<R: Read + Seek> Pak<R> {
         &self.files
     }
 
-    /// Read a file's bytes.
+    /// Read a file's bytes, decrypted and unpacked.
     ///
-    /// Only files stored as they are can be read so far.  A compressed
-    /// file gives [`PakError::Unsupported`], naming its method.
+    /// Files compressed with Oodle Kraken or zlib are unpacked.  Any other
+    /// method gives [`PakError::Unsupported`], naming it.
     pub fn read(&mut self, entry: &Entry) -> Result<Vec<u8>, PakError> {
-        if entry.method != 0 {
-            let name = usize::try_from(entry.method)
-                .ok()
-                .and_then(|m| m.checked_sub(1))
-                .and_then(|m| self.footer.methods.get(m))
-                .ok_or_else(|| {
-                    PakError::Malformed(format!("compression method {} is not named", entry.method))
-                })?;
-            return Err(PakError::Unsupported(format!(
-                "files compressed with {name}"
-            )));
-        }
         if entry.size > MAX_FILE {
             return Err(PakError::TooLarge(entry.size));
         }
-        // An encrypted file is padded to whole blocks.
-        let block = u64::try_from(crate::key::BLOCK).unwrap_or(u64::MAX);
-        let on_disk = match entry.encrypted {
-            true => entry.size.checked_next_multiple_of(block),
-            false => Some(entry.size),
+        let size = usize::try_from(entry.size).map_err(|_| PakError::TooLarge(entry.size))?;
+        let codec = match entry.method {
+            0 => None,
+            method => Some(self.codec(method)?),
         };
-        let region = entry
-            .offset
-            .checked_add(self.footer.dialect.record_size(entry))
-            .zip(on_disk)
-            .map(|(offset, size)| Region { offset, size })
-            .ok_or_else(|| PakError::Malformed("a file's offset and size overflow".into()))?;
         let key = match entry.encrypted {
-            true => Some(self.key.as_ref().ok_or(PakError::KeyNeeded)?),
+            true => Some(self.key.clone().ok_or(PakError::KeyNeeded)?),
             false => None,
         };
-        let mut bytes = read_region(
-            &mut self.reader,
-            region,
-            self.room,
-            MAX_FILE.saturating_add(block),
-        )?;
-        if let Some(key) = key {
-            key.decrypt(&mut bytes)?;
+        let overflow = || PakError::Malformed("a file's offset and size overflow".into());
+        let mut at = entry
+            .offset
+            .checked_add(self.footer.dialect.record_size(entry))
+            .ok_or_else(overflow)?;
+
+        // What is on disk: the file whole, or its blocks one after another.
+        // Encrypted data is padded to the cipher's block.
+        let whole = [entry.size];
+        let blocks: Vec<u64> = entry.blocks.iter().map(|b| u64::from(*b)).collect();
+        let pieces: &[u64] = if codec.is_some() { &blocks } else { &whole };
+
+        let mut out = Vec::new();
+        for piece in pieces {
+            let on_disk = match key {
+                Some(_) => piece
+                    .checked_next_multiple_of(CIPHER_BLOCK)
+                    .ok_or_else(overflow)?,
+                None => *piece,
+            };
+            let region = Region {
+                offset: at,
+                size: on_disk,
+            };
+            let mut bytes = read_region(
+                &mut self.reader,
+                region,
+                self.room,
+                MAX_FILE.saturating_add(CIPHER_BLOCK),
+            )?;
+            at = at.checked_add(on_disk).ok_or_else(overflow)?;
+            if let Some(key) = &key {
+                key.decrypt(&mut bytes)?;
+            }
+            bytes.truncate(usize::try_from(*piece).map_err(|_| PakError::TooLarge(*piece))?);
+
+            let Some(codec) = codec else {
+                out = bytes;
+                continue;
+            };
+            // Every block unpacks to the block size but the last, which
+            // holds what is left.
+            let left = size.saturating_sub(out.len());
+            let want = left.min(usize::try_from(entry.block_size).unwrap_or(usize::MAX));
+            if want == 0 {
+                return Err(PakError::Malformed(
+                    "a file has more blocks than its size calls for".into(),
+                ));
+            }
+            let unpacked = codec.unpack(&bytes, want)?;
+            if unpacked.len() != want {
+                return Err(PakError::Decompress(format!(
+                    "a block unpacked to {} bytes, not {want}",
+                    unpacked.len()
+                )));
+            }
+            out.extend_from_slice(&unpacked);
         }
-        bytes.truncate(usize::try_from(entry.size).map_err(|_| PakError::TooLarge(entry.size))?);
-        Ok(bytes)
+        if out.len() != size {
+            return Err(PakError::Malformed(format!(
+                "a file of {size} bytes unpacked to {}",
+                out.len()
+            )));
+        }
+        Ok(out)
+    }
+
+    /// The codec the footer names for a method number.
+    fn codec(&self, method: u32) -> Result<Codec, PakError> {
+        let name = usize::try_from(method)
+            .ok()
+            .and_then(|m| m.checked_sub(1))
+            .and_then(|m| self.footer.methods.get(m))
+            .ok_or_else(|| {
+                PakError::Malformed(format!("compression method {method} is not named"))
+            })?;
+        if name.eq_ignore_ascii_case("Oodle") {
+            Ok(Codec::Oodle)
+        } else if name.eq_ignore_ascii_case("Zlib") {
+            Ok(Codec::Zlib)
+        } else {
+            Err(PakError::Unsupported(format!(
+                "files compressed with {name}"
+            )))
+        }
+    }
+}
+
+/// AES pads to this many bytes.
+const CIPHER_BLOCK: u64 = 16;
+
+/// A way a pak compresses a block.
+#[derive(Clone, Copy)]
+enum Codec {
+    Oodle,
+    Zlib,
+}
+
+impl Codec {
+    /// Unpack one block that should come to `want` bytes.
+    fn unpack(self, packed: &[u8], want: usize) -> Result<Vec<u8>, PakError> {
+        match self {
+            Codec::Oodle => rustydemon_oodle::decompress(packed, want)
+                .map_err(|e| PakError::Decompress(e.to_string())),
+            Codec::Zlib => {
+                // One byte past what is wanted shows a block that is too long
+                // without unpacking the rest of it.
+                let limit = u64::try_from(want).unwrap_or(u64::MAX).saturating_add(1);
+                let mut out = Vec::new();
+                flate2::read::ZlibDecoder::new(packed)
+                    .take(limit)
+                    .read_to_end(&mut out)
+                    .map_err(|e| PakError::Decompress(e.to_string()))?;
+                Ok(out)
+            }
+        }
     }
 }
 
@@ -566,13 +652,184 @@ mod tests {
         assert!(p.read(&entry).unwrap().is_empty());
     }
 
+    const TEXT: &[u8] = include_bytes!("../testdata/text_257.bin");
+    const TEXT_PACKED: &[u8] = include_bytes!("../testdata/text_257.v6.L3.kraken");
+    const RECORDS: &[u8] = include_bytes!("../testdata/records_3000.bin");
+    const RECORDS_PACKED: &[u8] = include_bytes!("../testdata/records_3000.v6.L7.kraken");
+
+    /// An entry for `blocks` of packed data that unpack to `size` bytes.
+    fn blocks_of(size: usize, block_size: u32, blocks: &[&[u8]]) -> (Entry, Vec<u8>) {
+        let entry = Entry {
+            offset: 100,
+            stored_size: blocks.iter().map(|b| b.len() as u64).sum(),
+            size: size as u64,
+            method: 1,
+            encrypted: false,
+            block_size,
+            blocks: blocks.iter().map(|b| b.len() as u32).collect(),
+        };
+        (entry, blocks.concat())
+    }
+
     #[test]
-    fn a_compressed_file_names_the_method_it_needs() {
-        let entry = packed(100, 1);
-        let mut p = open(holding(Dialect::Stock, None, entry.clone(), &[0; 64]), None).unwrap();
-        match p.read(&entry) {
-            Err(PakError::Unsupported(what)) => assert!(what.contains("Oodle"), "{what}"),
+    fn reads_a_file_of_one_oodle_block() {
+        for dialect in [Dialect::Stock, Dialect::TorchlightInfinite] {
+            let (entry, data) = blocks_of(257, 257, &[TEXT_PACKED]);
+            let mut p = open(holding(dialect, None, entry.clone(), &data), None).unwrap();
+            assert_eq!(p.read(&entry).unwrap(), TEXT, "{dialect:?}");
+        }
+    }
+
+    #[test]
+    fn reads_a_file_of_several_oodle_blocks() {
+        let (entry, data) = blocks_of(6257, 3000, &[RECORDS_PACKED, RECORDS_PACKED, TEXT_PACKED]);
+        let mut p = open(holding(Dialect::Stock, None, entry.clone(), &data), None).unwrap();
+        assert_eq!(p.read(&entry).unwrap(), [RECORDS, RECORDS, TEXT].concat());
+    }
+
+    #[test]
+    fn the_method_name_is_matched_whatever_its_case() {
+        let (entry, data) = blocks_of(257, 257, &[TEXT_PACKED]);
+        let mut bytes = pak(
+            Dialect::Stock,
+            None,
+            "../../../Game/",
+            &["oodle"],
+            &[("/", &[("a", entry.clone())])],
+        );
+        let at = 100 + Dialect::Stock.record_size(&entry) as usize;
+        bytes[at..at + data.len()].copy_from_slice(&data);
+        assert_eq!(open(bytes, None).unwrap().read(&entry).unwrap(), TEXT);
+    }
+
+    #[test]
+    fn reads_encrypted_oodle_blocks() {
+        let key = other_key();
+        let mut entry = blocks_of(3257, 3000, &[RECORDS_PACKED, TEXT_PACKED]).0;
+        entry.encrypted = true;
+        let mut data = Vec::new();
+        for block in [RECORDS_PACKED, TEXT_PACKED] {
+            let mut padded = block.to_vec();
+            padded.resize(block.len().next_multiple_of(16), 0x55);
+            key.encrypt(&mut padded).unwrap();
+            data.extend(padded);
+        }
+        entry.stored_size = data.len() as u64;
+        let mut p = open(
+            holding(Dialect::Stock, Some(&key), entry.clone(), &data),
+            Some(key),
+        )
+        .unwrap();
+        assert_eq!(p.read(&entry).unwrap(), [RECORDS, TEXT].concat());
+    }
+
+    #[test]
+    fn reads_zlib_blocks() {
+        use std::io::Write;
+        let pack = |raw: &[u8]| {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(raw).unwrap();
+            z.finish().unwrap()
+        };
+        let (a, b) = (pack(&RECORDS[..2048]), pack(&RECORDS[2048..]));
+        let (entry, data) = blocks_of(3000, 2048, &[&a, &b]);
+        let mut bytes = pak(
+            Dialect::Stock,
+            None,
+            "../../../Game/",
+            &["Zlib"],
+            &[("/", &[("a", entry.clone())])],
+        );
+        let at = 100 + Dialect::Stock.record_size(&entry) as usize;
+        bytes[at..at + data.len()].copy_from_slice(&data);
+        assert_eq!(open(bytes, None).unwrap().read(&entry).unwrap(), RECORDS);
+    }
+
+    #[test]
+    fn a_method_this_reader_lacks_is_named() {
+        let (entry, data) = blocks_of(257, 257, &[TEXT_PACKED]);
+        let mut bytes = pak(
+            Dialect::Stock,
+            None,
+            "../../../Game/",
+            &["LZ4"],
+            &[("/", &[("a", entry.clone())])],
+        );
+        let at = 100 + Dialect::Stock.record_size(&entry) as usize;
+        bytes[at..at + data.len()].copy_from_slice(&data);
+        match open(bytes, None).unwrap().read(&entry) {
+            Err(PakError::Unsupported(what)) => assert!(what.contains("LZ4"), "{what}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_block_that_unpacks_to_the_wrong_length_is_refused() {
+        // The entry says 300 bytes; the block holds 257.
+        let (entry, data) = blocks_of(300, 300, &[TEXT_PACKED]);
+        let mut p = open(holding(Dialect::Stock, None, entry.clone(), &data), None).unwrap();
+        assert!(matches!(p.read(&entry), Err(PakError::Decompress(_))));
+        // And 200, where it holds more.
+        let (entry, data) = blocks_of(200, 200, &[TEXT_PACKED]);
+        let mut p = open(holding(Dialect::Stock, None, entry.clone(), &data), None).unwrap();
+        assert!(matches!(p.read(&entry), Err(PakError::Decompress(_))));
+    }
+
+    #[test]
+    fn no_changed_byte_in_a_block_makes_it_panic() {
+        let (entry, data) = blocks_of(3257, 3000, &[RECORDS_PACKED, TEXT_PACKED]);
+        let whole = holding(Dialect::Stock, None, entry.clone(), &data);
+        let at = 100 + Dialect::Stock.record_size(&entry) as usize;
+        for i in (0..data.len()).step_by(3) {
+            let mut bytes = whole.clone();
+            bytes[at + i] ^= 0x41;
+            if let Ok(out) = open(bytes, None).unwrap().read(&entry) {
+                assert_eq!(out.len(), 3257);
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_whose_blocks_do_not_fit_its_size_is_refused() {
+        let mut p = open(
+            holding(Dialect::Stock, None, stored(100, 5), b"hello"),
+            None,
+        )
+        .unwrap();
+        let base = blocks_of(257, 257, &[TEXT_PACKED]).0;
+        for entry in [
+            Entry {
+                block_size: 0,
+                ..base.clone()
+            },
+            Entry {
+                blocks: vec![],
+                ..base.clone()
+            },
+            Entry {
+                blocks: vec![188, 188],
+                ..base.clone()
+            },
+            Entry {
+                blocks: vec![u32::MAX],
+                ..base.clone()
+            },
+            Entry {
+                size: MAX_FILE + 1,
+                ..base.clone()
+            },
+            Entry {
+                offset: u64::MAX - 60,
+                ..base.clone()
+            },
+            Entry {
+                size: 1 << 29,
+                block_size: 1,
+                blocks: vec![1; 4],
+                ..base.clone()
+            },
+        ] {
+            assert!(p.read(&entry).is_err(), "{entry:?} was read");
         }
     }
 
@@ -622,7 +879,7 @@ mod tests {
         let Some(dir) = std::env::var_os("UNREAL_PAKS") else {
             return;
         };
-        let (mut opened, mut files, mut packages) = (0, 0, 0);
+        let (mut opened, mut files, mut packages, mut unpacked) = (0, 0, 0, 0);
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|e| e != "pak") {
@@ -632,6 +889,23 @@ mod tests {
                 Ok(mut p) => {
                     opened += 1;
                     files += p.files().len();
+                    // The second half of a cooked package ends with the
+                    // engine's tag.  These are compressed.
+                    let half = p
+                        .files()
+                        .iter()
+                        .find(|f| f.path.ends_with(".uexp") && f.entry.method != 0);
+                    if let Some(entry) = half.map(|f| f.entry.clone()) {
+                        let bytes = p
+                            .read(&entry)
+                            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                        assert!(
+                            bytes.ends_with(&[0xC1, 0x83, 0x2A, 0x9E]),
+                            "{}",
+                            path.display()
+                        );
+                        unpacked += 1;
+                    }
                     // A cooked package starts with the engine's tag.
                     let package = p
                         .files()
@@ -652,7 +926,7 @@ mod tests {
                 Err(e) => panic!("{}: {e}", path.display()),
             }
         }
-        println!("{opened} paks, {files} files, a package read from {packages}");
-        assert!(opened > 0 && files > 0 && packages > 0);
+        println!("{opened} paks, {files} files, a package read from {packages}, one unpacked from {unpacked}");
+        assert!(opened > 0 && files > 0 && packages > 0 && unpacked > 0);
     }
 }
