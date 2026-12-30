@@ -11,4 +11,10 @@ keywords             = ["unreal", "pak", "archive", "uasset", "gamedev"]
 categories           = ["parser-implementations", "game-development"]
 
 [dependencies]
+aes = "0.9"
+hex-literal = "0.4"
 thiserror = "2"
+
+[features]
+# Builds made-up paks for tests in other crates.
+fixture = []

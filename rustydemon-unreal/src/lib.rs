@@ -28,8 +28,10 @@
 #![forbid(unsafe_code)]
 
 mod footer;
+mod key;
 
 pub use footer::{Dialect, Footer};
+pub use key::Key;
 
 /// What can go wrong reading a pak.
 #[derive(Debug, thiserror::Error)]
