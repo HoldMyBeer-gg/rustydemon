@@ -133,6 +133,9 @@ pub struct CascExplorerApp {
     pub handler: Option<Arc<CascHandler>>,
     /// Creature skin lookup for `handler`'s archive, built on first use.
     pub creature_skins: crate::preview::creature_skins::Cache,
+    /// The languages the files of the open archive are in, taken
+    /// together, worked out on first use.
+    pub locales: std::sync::OnceLock<rustydemon_lib::LocaleFlags>,
     /// What the open archive calls its spells, read on first use.
     pub spell_names: crate::preview::db_preview::Cache,
     /// The character tables of the open archive, read on first use.
@@ -270,6 +273,7 @@ impl CascExplorerApp {
         Self {
             handler: None,
             creature_skins: Default::default(),
+            locales: Default::default(),
             spell_names: Default::default(),
             character_looks: Default::default(),
             worn_items: Vec::new(),
@@ -384,6 +388,7 @@ impl CascExplorerApp {
                 self.handler = Some(Arc::new(handler));
                 self.listings.clear();
                 self.creature_skins = Default::default();
+                self.locales = Default::default();
                 self.spell_names = Default::default();
                 self.character_looks = Default::default();
                 self.search_results.clear();
@@ -559,6 +564,7 @@ impl CascExplorerApp {
         self.handler = None;
         self.listings.clear();
         self.creature_skins = Default::default();
+        self.locales = Default::default();
         self.spell_names = Default::default();
         self.character_looks = Default::default();
         self.search_results.clear();
