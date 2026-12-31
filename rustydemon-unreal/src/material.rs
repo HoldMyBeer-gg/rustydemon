@@ -14,6 +14,10 @@
 //!         ParameterInfo    a struct, itself a list with a `Name`
 //!         ParameterValue   the texture, an object
 //! ```
+//!
+//! `BasePropertyOverrides` is a struct, a list of properties.  When its
+//! `bOverride_BlendMode` is set, its `BlendMode` names how the material
+//! is laid over what is behind it.
 
 use crate::{bytes::Bytes, package, properties, PakError};
 
@@ -36,6 +40,10 @@ pub struct Material {
     /// The material this one is made from, numbered like a texture.
     pub parent: i32,
     pub textures: Vec<TextureParameter>,
+    /// How it is laid over what is behind it, such as
+    /// `BLEND_Translucent`, when it says so itself.  `None` leaves that
+    /// to the material it is made from.
+    pub blend: Option<String>,
 }
 
 fn bad(what: &str) -> PakError {
@@ -59,6 +67,21 @@ impl Material {
                 ("Parent", "ObjectProperty") => material.parent = object(property.value)?,
                 ("TextureParameterValues", "ArrayProperty") => {
                     material.textures = textures(names, property.value)?;
+                }
+                ("BasePropertyOverrides", "StructProperty") => {
+                    let (mut overrides, mut mode) = (false, None);
+                    for inner in properties::of(names, property.value)? {
+                        match (inner.name.as_str(), inner.kind.as_str()) {
+                            ("bOverride_BlendMode", "BoolProperty") => {
+                                overrides = inner.value != [0];
+                            }
+                            ("BlendMode", "ByteProperty" | "EnumProperty") => {
+                                mode = Some(package::name(names, &mut Bytes::new(inner.value))?);
+                            }
+                            _ => {}
+                        }
+                    }
+                    material.blend = mode.filter(|_| overrides);
                 }
                 _ => {}
             }
@@ -178,6 +201,16 @@ pub mod fixture {
     /// A material's data and the names it refers to.  Each texture is a
     /// parameter's name and the object it is set to.
     pub fn material(parent: Option<i32>, textures: &[(&str, i32)]) -> (Vec<String>, Vec<u8>) {
+        material_blending(parent, textures, None)
+    }
+
+    /// A material that names a blend mode, and says whether the mode
+    /// overrides the one of the material it is made from.
+    pub fn material_blending(
+        parent: Option<i32>,
+        textures: &[(&str, i32)],
+        blend: Option<(&str, bool)>,
+    ) -> (Vec<String>, Vec<u8>) {
         let mut names: Vec<String> = NAMES.map(String::from).to_vec();
         let mut elements = Vec::new();
         for (parameter, texture) in textures {
@@ -200,6 +233,28 @@ pub mod fixture {
                 &name(at("StructProperty")),
                 &array(elements.len() as i32, &elements),
             ));
+        }
+        if let Some((mode, overrides)) = blend {
+            let n = names.len() as i32;
+            names.extend(
+                [
+                    "BasePropertyOverrides",
+                    "MaterialInstanceBasePropertyOverrides",
+                    "bOverride_BlendMode",
+                    "BoolProperty",
+                    "BlendMode",
+                    "ByteProperty",
+                    "EBlendMode",
+                    mode,
+                ]
+                .map(String::from),
+            );
+            // A flag keeps its value in its tag.
+            let mut inner = property(n + 2, n + 3, &[overrides as u8], &[]);
+            inner.extend(property(n + 4, n + 5, &name(n + 6), &name(n + 7)));
+            inner.extend(name(0));
+            let of = [name(n + 1), vec![0; 16]].concat();
+            data.extend(property(n, at("StructProperty"), &of, &inner));
         }
         data.extend(name(0));
         data.extend(0i32.to_le_bytes());
@@ -233,9 +288,35 @@ mod tests {
                         name: "Mask".into(),
                         texture: -57
                     },
-                ]
+                ],
+                blend: None,
             }
         );
+    }
+
+    #[test]
+    fn reads_the_blend_mode_it_overrides() {
+        let (names, data) = material_blending(
+            Some(-3),
+            &[("BaseColor", -56)],
+            Some(("BLEND_Translucent", true)),
+        );
+        let m = Material::parse(&names, &data).unwrap();
+        assert_eq!(m.blend.as_deref(), Some("BLEND_Translucent"));
+        assert_eq!(m.textures.len(), 1);
+        // A mode it names but does not override is the parent's to say.
+        let (names, data) = material_blending(None, &[], Some(("BLEND_Masked", false)));
+        assert_eq!(Material::parse(&names, &data).unwrap().blend, None);
+        // Cut short anywhere, it is refused.
+        let (names, data) = material_blending(None, &[], Some(("BLEND_Masked", true)));
+        for len in 0..data.len() - 4 {
+            assert!(Material::parse(&names, &data[..len]).is_err(), "{len}");
+        }
+        for i in 0..data.len() {
+            let mut data = data.clone();
+            data[i] ^= 0xFF;
+            let _ = Material::parse(&names, &data);
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use rustydemon_unreal::{
-    material::fixture::material,
+    material::fixture::material_blending,
     mesh::fixture::{skeletal_mesh, triangle, LodSpec},
     package::fixture::{package, ImportSpec},
     texture::fixture::{inline, texture},
@@ -49,7 +49,16 @@ fn a_mesh(lods: &[LodSpec]) -> (Vec<u8>, Vec<u8>) {
 /// A material named `MI_Skin`.  Its imports: -2 is the texture
 /// `/Game/Art/T_Red` and -4 the material `/Game/Art/MI_Parent`.
 fn a_material(parent: Option<i32>, textures: &[(&str, i32)]) -> (Vec<u8>, Vec<u8>) {
-    let (mut names, data) = material(parent, textures);
+    a_material_blending(parent, textures, None)
+}
+
+/// The same, naming a blend mode and whether it overrides its parent's.
+fn a_material_blending(
+    parent: Option<i32>,
+    textures: &[(&str, i32)],
+    blend: Option<(&str, bool)>,
+) -> (Vec<u8>, Vec<u8>) {
+    let (mut names, data) = material_blending(parent, textures, blend);
     let n = names.len() as i32;
     names.extend(
         [
@@ -231,6 +240,70 @@ fn a_material_is_painted_with_its_colour_texture() {
             "Export As glTF (rigged)"
         ]
     );
+}
+
+/// The mesh drawn with a material of this blend mode, and a parent of
+/// that one.
+fn blended(
+    own: Option<(&str, bool)>,
+    parents: Option<(&str, bool)>,
+) -> std::sync::Arc<super::Mesh3dCpu> {
+    let (header, second) = a_mesh(&[triangle()]);
+    let (material, material_2) = a_material_blending(Some(-4), &[("BaseColor", -2)], own);
+    let (parent, parent_2) = a_material_blending(None, &[], parents);
+    let (texture, texture_2) = a_texture();
+    let out = build(
+        PATH,
+        &header,
+        &[
+            (SECOND, &second),
+            (MATERIAL, &material),
+            (MATERIAL_2, &material_2),
+            (PARENT, &parent),
+            (PARENT_2, &parent_2),
+            (TEXTURE, &texture),
+            (TEXTURE_2, &texture_2),
+        ],
+    );
+    out.mesh3d.expect("a mesh")
+}
+
+#[test]
+fn a_see_through_material_keeps_its_alpha() {
+    use super::Blend;
+    let alphas = |mesh: &super::Mesh3dCpu| -> Vec<u8> {
+        let rgba = mesh.materials[0].rgba.as_ref().expect("pixels");
+        rgba.chunks(4).map(|p| p[3]).collect()
+    };
+    let mesh = blended(Some(("BLEND_Translucent", true)), None);
+    assert_eq!(mesh.batches[0].blend, Blend::Alpha);
+    assert!(alphas(&mesh).iter().all(|a| *a == 128));
+    let mesh = blended(Some(("BLEND_Masked", true)), None);
+    assert_eq!(mesh.batches[0].blend, Blend::AlphaKey);
+    assert!(alphas(&mesh).iter().all(|a| *a == 128));
+    // Solid, said or not, and a mode named without overriding.
+    for own in [
+        None,
+        Some(("BLEND_Opaque", true)),
+        Some(("BLEND_Translucent", false)),
+    ] {
+        let mesh = blended(own, None);
+        assert_eq!(mesh.batches[0].blend, Blend::Opaque, "{own:?}");
+        assert!(alphas(&mesh).iter().all(|a| *a == 255), "{own:?}");
+    }
+}
+
+#[test]
+fn a_material_that_does_not_say_blends_as_its_parent_does() {
+    use super::Blend;
+    let mesh = blended(None, Some(("BLEND_Translucent", true)));
+    assert_eq!(mesh.batches[0].blend, Blend::Alpha);
+    // Its own word comes first.
+    let mesh = blended(
+        Some(("BLEND_Opaque", true)),
+        Some(("BLEND_Translucent", true)),
+    );
+    assert_eq!(mesh.batches[0].blend, Blend::Opaque);
 }
 
 #[test]
