@@ -245,6 +245,9 @@ impl CascConfig {
         if Self::is_swtor(base_path.as_ref()) {
             return vec!["swtor".to_owned()];
         }
+        if Self::is_unreal(base_path.as_ref()) {
+            return vec!["unreal".to_owned()];
+        }
         let path = base_path.as_ref().join(".build.info");
         let Ok(file) = std::fs::File::open(&path) else {
             // Steam's static containers have no `.build.info` to ask.
@@ -385,6 +388,21 @@ impl CascConfig {
         CascConfig {
             game_type: GameType::OldRepublic,
             product: "swtor".to_owned(),
+            ..Self::for_mpk(base_path)
+        }
+    }
+
+    /// Whether `base_path` is the install of an Unreal Engine 4 game whose
+    /// paks open: a project folder with `Content/Paks` and a pak in it.
+    pub fn is_unreal(base_path: impl AsRef<Path>) -> bool {
+        rustydemon_unreal::is_install(base_path.as_ref())
+    }
+
+    /// Stand-in config for an Unreal install, which has no build files.
+    pub fn for_unreal(base_path: impl AsRef<Path>) -> Self {
+        CascConfig {
+            game_type: GameType::Unreal,
+            product: "unreal".to_owned(),
             ..Self::for_mpk(base_path)
         }
     }

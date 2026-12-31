@@ -476,6 +476,7 @@ fn game_display_name(game_type: GameType, fallback_product: &str) -> String {
         GameType::Anbs => "Diablo Immortal".into(),
         GameType::DragonAgeInquisition => "Dragon Age: Inquisition".into(),
         GameType::OldRepublic => "Star Wars: The Old Republic".into(),
+        GameType::Unreal => "Unreal Engine".into(),
         _ => fallback_product.to_uppercase(),
     }
 }

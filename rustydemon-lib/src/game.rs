@@ -34,6 +34,8 @@ pub enum GameType {
     DragonAgeInquisition,
     /// Star Wars: The Old Republic.  Not CASC: MYP archives.
     OldRepublic,
+    /// A game on Unreal Engine 4.  Not CASC: pak archives.
+    Unreal,
     DiabloRTL,
     DiabloRTL2,
     Warcraft,
@@ -116,6 +118,9 @@ impl GameType {
         }
         if uid.starts_with("swtor") {
             return Ok(Self::OldRepublic);
+        }
+        if uid.starts_with("unreal") {
+            return Ok(Self::Unreal);
         }
         if uid.starts_with("fenris") {
             return Ok(Self::DiabloIV);
