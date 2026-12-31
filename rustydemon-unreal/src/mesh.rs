@@ -1220,6 +1220,32 @@ mod tests {
                         s.bone_map.len()
                     );
                 }
+                // How many triangles turn the way their normals point,
+                // with the numbers taken as they are stored.
+                let agree = lod
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|t| {
+                        let p = |i: u32| lod.positions[i as usize];
+                        let n = |i: u32| lod.normals[i as usize];
+                        let sub =
+                            |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                        let (e1, e2) = (sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
+                        let c = [
+                            e1[1] * e2[2] - e1[2] * e2[1],
+                            e1[2] * e2[0] - e1[0] * e2[2],
+                            e1[0] * e2[1] - e1[1] * e2[0],
+                        ];
+                        let m = [0, 1, 2].map(|k| n(t[0])[k] + n(t[1])[k] + n(t[2])[k]);
+                        c[0] * m[0] + c[1] * m[1] + c[2] * m[2] > 0.0
+                    })
+                    .count();
+                println!(
+                    "    {agree} of {} triangles turn the way their normals point",
+                    lod.indices.len() / 3
+                );
                 println!("    first vertex {:?}", lod.positions.first());
                 println!("    first normal {:?}", lod.normals.first());
                 println!("    first uv {:?}", lod.uvs.first());

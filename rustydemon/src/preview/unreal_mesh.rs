@@ -5,10 +5,13 @@
 //! it is made from.  The one texture drawn here is the colour: the first
 //! of [`COLOUR`] the material, or one it is made from, sets.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use rustydemon_unreal::mesh::Weights;
 use rustydemon_unreal::{file_of, Material, Package, SkeletalMesh};
 
+use super::gltf;
 use super::unreal_tex::{beside, show};
 use super::{
     ExportAction, Mesh3dCpu, MeshBatch, MeshMaterial, PreviewOutput, PreviewPlugin, SiblingFetcher,
@@ -92,6 +95,117 @@ fn colour(path: &str, project: &str, by_name: ByName) -> Result<(MeshMaterial, S
         path = file(material.parent).ok_or("it and what it is made from set no colour texture")?;
     }
     Err("the materials it is made from go on too long".into())
+}
+
+/// A point in the viewport's axes.  The game's are left-handed and the
+/// viewport's are not: Y runs the other way.  `0.0 - y` keeps a zero
+/// from turning negative.
+fn flipped([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, 0.0 - y, z]
+}
+
+/// A point for a glTF file: flipped as for the viewport, and in metres
+/// where the game counts centimetres.
+fn in_metres(p: [f32; 3]) -> [f32; 3] {
+    flipped(p).map(|v| v / 100.0)
+}
+
+/// A rotation in the viewport's axes: the game's, with Y the other way.
+/// A rotation's axis turns with the mirror, so the other two parts
+/// change sign.
+pub fn mirrored([x, y, z, w]: [f32; 4]) -> [f32; 4] {
+    [0.0 - x, y, 0.0 - z, w]
+}
+
+/// What the glTF writer calls the material in slot `at`.  Slots can
+/// share a name, so its place goes in front.
+pub fn material_name(at: usize, slot: &str) -> String {
+    format!("{at:02}_{slot}")
+}
+
+/// The four bones a vertex follows most, as bones of the mesh.  A place
+/// past the end of the section's bone map names no bone and is left out.
+fn influences(weights: &Weights, bone_map: &[u16]) -> [(u16, f32); 4] {
+    let mut all: Vec<(u16, u8)> = weights
+        .bones
+        .iter()
+        .zip(weights.weights)
+        .filter(|(_, weight)| *weight > 0)
+        .filter_map(|(place, weight)| Some((*bone_map.get(usize::from(*place))?, weight)))
+        .collect();
+    // The heaviest first; ones as heavy stay in the order stored.
+    all.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+    let mut out = [(0u16, 0.0f32); 4];
+    for (slot, (bone, weight)) in out.iter_mut().zip(all) {
+        *slot = (bone, f32::from(weight) / 255.0);
+    }
+    out
+}
+
+/// The mesh for the glTF writer: its skeleton, and each section of its
+/// most detailed level as a part.  `textures` are PNGs named as
+/// [`material_name`] names the materials.
+pub fn rigged(mesh: &SkeletalMesh, textures: Vec<(String, Vec<u8>)>) -> gltf::Model {
+    let bones = mesh
+        .bones
+        .iter()
+        .map(|b| gltf::Bone {
+            name: b.name.clone(),
+            parent: b.parent,
+            rotation: mirrored(b.rotation),
+            translation: in_metres(b.translation),
+            scale: b.scale,
+        })
+        .collect();
+    let mut parts = Vec::new();
+    let sections = mesh
+        .lods
+        .first()
+        .map(|lod| (lod, lod.sections.iter().enumerate()));
+    for (lod, (n, section)) in sections
+        .into_iter()
+        .flat_map(|(lod, s)| s.map(move |s| (lod, s)))
+    {
+        let end = section
+            .triangles
+            .saturating_mul(3)
+            .saturating_add(section.first_index);
+        let Some(indices) = lod.indices.get(section.first_index..end) else {
+            continue;
+        };
+        let slot = mesh.materials.get(section.material);
+        let mut part = gltf::Part {
+            name: format!("part_{n}"),
+            material: slot.map(|m| material_name(section.material, &m.slot)),
+            ..Default::default()
+        };
+        // A part carries only the vertices its triangles use, numbered
+        // in order of first use.
+        let mut local: HashMap<u32, u32> = HashMap::new();
+        for &i in indices {
+            let next = u32::try_from(part.positions.len()).unwrap_or(u32::MAX);
+            let v = *local.entry(i).or_insert_with(|| {
+                let at = usize::try_from(i).unwrap_or(usize::MAX);
+                let position = lod.positions.get(at).copied().unwrap_or_default();
+                part.positions.push(in_metres(position));
+                part.uvs.push(lod.uvs.get(at).copied().unwrap_or_default());
+                let weights = lod.weights.get(at).copied().unwrap_or_default();
+                part.skin.push(influences(&weights, &section.bone_map));
+                next
+            });
+            part.indices.push(v);
+        }
+        parts.push(part);
+    }
+    gltf::Model {
+        name: String::new(),
+        bones,
+        parts,
+        textures,
+        animations: Vec::new(),
+        z_up: true,
+        inverse_bind: Vec::new(),
+    }
 }
 
 /// `n` of a thing, with the word for one or for many.
@@ -186,13 +300,7 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
         }
     }
 
-    // The game's axes are left-handed and the viewport's are not: Y runs
-    // the other way.  `0.0 - y` keeps a zero from turning negative.
-    let positions: Vec<[f32; 3]> = lod
-        .positions
-        .iter()
-        .map(|[x, y, z]| [*x, 0.0 - *y, *z])
-        .collect();
+    let positions: Vec<[f32; 3]> = lod.positions.iter().copied().map(flipped).collect();
     let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in &positions {
         for ((lo, hi), v) in low.iter_mut().zip(high.iter_mut()).zip(p) {
@@ -237,6 +345,24 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
             build: Arc::new(move |_raw, path| super::encode_obj_with_materials(&for_mtl, path)),
         });
     }
+    let for_glb = Arc::clone(&cpu);
+    let slots: Vec<String> = mesh.materials.iter().map(|m| m.slot.clone()).collect();
+    let mesh = Arc::new(mesh);
+    out.extra_exports.push(ExportAction {
+        label: "Export As glTF (rigged)",
+        default_extension: "glb",
+        filter_name: "glTF binary",
+        build: Arc::new(move |_raw, _path| {
+            let mut textures = Vec::new();
+            for (at, (material, slot)) in for_glb.materials.iter().zip(&slots).enumerate() {
+                if let Some(rgba) = &material.rgba {
+                    let png = super::encode_png(rgba, material.width, material.height)?;
+                    textures.push((material_name(at, slot), png));
+                }
+            }
+            Ok(gltf::to_glb(&rigged(&mesh, textures)))
+        }),
+    });
     out.mesh3d = Some(cpu);
     out.text = Some(text);
     out
