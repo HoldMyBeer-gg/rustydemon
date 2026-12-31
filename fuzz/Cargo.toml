@@ -406,3 +406,10 @@ path = "fuzz_targets/unreal_texture.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "unreal_mesh"
+path = "fuzz_targets/unreal_mesh.rs"
+test = false
+doc = false
+bench = false

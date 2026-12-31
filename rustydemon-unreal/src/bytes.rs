@@ -20,6 +20,11 @@ impl<'a> Bytes<'a> {
         self.0.len()
     }
 
+    /// What is left, without reading it.
+    pub fn peek(&self) -> &'a [u8] {
+        self.0
+    }
+
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], PakError> {
         let (head, rest) = self.0.split_at_checked(n).ok_or_else(short)?;
         self.0 = rest;
@@ -28,6 +33,14 @@ impl<'a> Bytes<'a> {
 
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N], PakError> {
         self.take(N)?.try_into().map_err(|_| short())
+    }
+
+    pub fn u16(&mut self) -> Result<u16, PakError> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
+
+    pub fn f32(&mut self) -> Result<f32, PakError> {
+        Ok(f32::from_le_bytes(self.array()?))
     }
 
     pub fn u32(&mut self) -> Result<u32, PakError> {
