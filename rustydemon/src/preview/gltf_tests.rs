@@ -168,6 +168,29 @@ fn skinned_parts_carry_four_joint_weights_normalised() {
     assert!(has(0.75) && has(0.25));
 }
 
+/// glTF allows no empty list, so a skeleton with no parts has no list
+/// of meshes at all.
+#[test]
+fn a_model_with_no_parts_lists_no_meshes() {
+    let m = Model {
+        bones: vec![
+            bone("root", None, [0.0; 3]),
+            bone("hand", Some(0), [0.0, 0.0, 1.0]),
+        ],
+        ..Default::default()
+    };
+    let j = json(&to_glb(&m));
+    assert!(!j.contains("\"meshes\""), "{j}");
+    assert!(j.contains("\"skins\""), "{j}");
+    assert!(!j.contains("[]"), "{j}");
+    // With a part, it is listed as before.
+    let m = Model {
+        parts: vec![triangle(None, false)],
+        ..Default::default()
+    };
+    assert!(json(&to_glb(&m)).contains("\"meshes\":[{"));
+}
+
 #[test]
 fn textures_attach_by_material_name() {
     let m = Model {

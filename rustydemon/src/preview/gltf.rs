@@ -541,11 +541,14 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
     ));
     let scene = [(nodes.len() - 1).to_string()];
     let mut json = format!(
-        "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"rustydemon\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}]",
+        "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"rustydemon\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}]",
         scene.join(","),
-        nodes.join(","),
-        meshes.join(",")
+        nodes.join(",")
     );
+    // glTF allows no empty list.
+    if !meshes.is_empty() {
+        json.push_str(&format!(",\"meshes\":[{}]", meshes.join(",")));
+    }
     if let Some(ibm) = ibm {
         let joints: Vec<String> = (0..bone_count).map(|i| i.to_string()).collect();
         json.push_str(&format!(

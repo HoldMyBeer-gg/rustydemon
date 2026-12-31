@@ -41,12 +41,12 @@ const MAX_PARENTS: usize = 4;
 type ByName<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
 /// The folder of the project a file is in: the first part of its path.
-fn project_of(filename: &str) -> &str {
+pub(super) fn project_of(filename: &str) -> &str {
     filename.split('/').next().unwrap_or("")
 }
 
 /// A package's header and the file its objects' data is in.
-fn open(path: &str, by_name: ByName) -> Result<(Package, Vec<u8>), String> {
+pub(super) fn open(path: &str, by_name: ByName) -> Result<(Package, Vec<u8>), String> {
     let header = by_name(path).ok_or_else(|| format!("{path} was not found"))?;
     let package = Package::parse(&header).map_err(|e| format!("{path}: {e}"))?;
     let second_path = beside(path, "uexp");
@@ -168,7 +168,7 @@ fn flipped([x, y, z]: [f32; 3]) -> [f32; 3] {
 
 /// A point for a glTF file: flipped as for the viewport, and in metres
 /// where the game counts centimetres.
-fn in_metres(p: [f32; 3]) -> [f32; 3] {
+pub(super) fn in_metres(p: [f32; 3]) -> [f32; 3] {
     flipped(p).map(|v| v / 100.0)
 }
 

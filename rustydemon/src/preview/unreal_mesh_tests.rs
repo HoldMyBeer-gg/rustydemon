@@ -14,7 +14,12 @@ use super::PreviewPlugin;
 
 /// The two halves of a package holding one object, named by the name at
 /// `named`, of the class the first import is.
-fn halves(names: &[&str], imports: &[ImportSpec], named: i32, data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn halves(
+    names: &[&str],
+    imports: &[ImportSpec],
+    named: i32,
+    data: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
     let size = data.len() as i64;
     let at = package(names, imports, &[(-1, (named, 0), size, 0)]).len() as i64;
     let header = package(names, imports, &[(-1, (named, 0), size, at)]);
