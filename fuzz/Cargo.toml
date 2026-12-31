@@ -420,3 +420,10 @@ path = "fuzz_targets/unreal_material.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "unreal_animation"
+path = "fuzz_targets/unreal_animation.rs"
+test = false
+doc = false
+bench = false

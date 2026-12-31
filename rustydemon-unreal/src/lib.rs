@@ -34,6 +34,7 @@
 )]
 #![forbid(unsafe_code)]
 
+pub mod animation;
 mod bytes;
 pub mod footer;
 pub mod index;
@@ -46,6 +47,7 @@ pub mod pak;
 pub mod properties;
 pub mod texture;
 
+pub use animation::Animation;
 pub use footer::{Dialect, Footer};
 pub use index::{Entry, File, IndexHeader, Region};
 pub use install::{is_install, Install, InstallFile};
