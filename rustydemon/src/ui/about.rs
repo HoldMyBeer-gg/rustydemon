@@ -8,7 +8,7 @@
 use crate::ui::a11y;
 use crate::ui::theme::rd;
 
-const TAGLINE: &str = "The most modern, efficient cross-platform CASC explorer: \
+const TAGLINE: &str = "The most modern, efficient cross-platform game explorer: \
 view models, inspect in-game stat powers, find hidden gems.";
 
 const REPO_URL: &str = "https://github.com/HoldMyBeer-gg/rustydemon";

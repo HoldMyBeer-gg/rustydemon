@@ -1,5 +1,5 @@
 pkgbase = rustydemon-bin
-	pkgdesc = CASC archive explorer for Blizzard games (prebuilt binary)
+	pkgdesc = Game archive explorer (prebuilt binary)
 	pkgver = 0.11.0
 	pkgrel = 1
 	url = https://github.com/HoldMyBeer-gg/rustydemon
@@ -36,6 +36,6 @@ pkgbase = rustydemon-bin
 	sha256sums = 0b180da07e553036757e5ac4f386218b608f0f830066ba0d40b45b5dd8c59ab3
 	sha256sums = e4fd2bd99c23a6d07cbf19b22da8ea4230d5dcd1b69dfed400d605182a7eb9d8
 	sha256sums = 49a923a9bccb4a528b5ce76485db02e11c45f8cd5229327bec3472b9eba9e7a8
-	sha256sums = d43982177a7504bd6c343c8a3bed287f1364556f75480f2efe8296dad116bc36
+	sha256sums = 1ff472ed2d8a35fd639cf8920f24b5104a4b3337c9949cbcf545b60440086704
 
 pkgname = rustydemon-bin

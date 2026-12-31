@@ -992,7 +992,7 @@ impl eframe::App for CascExplorerApp {
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 /// Window title, shared by the native window and the accessibility root.
-pub const APP_TITLE: &str = "Rusty Demon - CASC & MPK Explorer";
+pub const APP_TITLE: &str = "Rusty Demon - Game Explorer";
 
 /// The window's app id on Linux: the name of the desktop entry the
 /// packages install (`rustydemon.desktop`).
@@ -1214,10 +1214,11 @@ mod window_name_tests {
         assert_eq!(root.1.label(), Some(APP_TITLE));
     }
 
-    /// The title names both archive kinds the app opens.
+    /// The app opens more kinds of archive than a title can list, so the
+    /// title names none of them.
     #[test]
-    fn title_names_casc_and_mpk() {
-        assert_eq!(APP_TITLE, "Rusty Demon - CASC & MPK Explorer");
+    fn the_title_names_no_one_kind_of_archive() {
+        assert_eq!(APP_TITLE, "Rusty Demon - Game Explorer");
     }
 }
 
