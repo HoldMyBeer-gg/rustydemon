@@ -1363,6 +1363,16 @@ pub const CANVAS_NAME: &str =
     "3D preview: drag to rotate, Shift+drag to pan, Ctrl+drag or scroll to zoom";
 
 /// [`paint_mesh`] into a rect of `size` points.  Any mouse button drags.
+/// How far the wheel turned over the view this frame.  The view takes
+/// it, so a scroll area the view sits in does not scroll as well.
+fn wheel(ui: &egui::Ui, response: &egui::Response) -> f32 {
+    if response.hovered() {
+        ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y))
+    } else {
+        0.0
+    }
+}
+
 pub fn paint_mesh_sized(ui: &mut egui::Ui, mesh: Arc<Mesh3dCpu>, size: Vec2) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     // A name in the accessibility tree, so screen readers announce the
@@ -1370,13 +1380,7 @@ pub fn paint_mesh_sized(ui: &mut egui::Ui, mesh: Arc<Mesh3dCpu>, size: Vec2) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, CANVAS_NAME));
 
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
-    // Only consume scroll while hovered so it doesn't fight the
-    // surrounding scroll area.
-    let scroll = if response.hovered() {
-        ui.input(|i| i.smooth_scroll_delta.y)
-    } else {
-        0.0
-    };
+    let scroll = wheel(ui, &response);
     let g = gesture(response.drag_delta(), shift, ctrl, scroll);
 
     let ppp = ui.ctx().pixels_per_point();
@@ -1464,6 +1468,59 @@ mod window_tests {
         }
         let rect = rect.expect("the window was drawn");
         assert!(bounds.contains_rect(rect), "{rect:?} leaves {bounds:?}");
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use crate::ui::a11y::testing::sized;
+    use egui::{pos2, vec2};
+
+    /// A scroll area a hundred points tall whose first eighty are a
+    /// view and the rest a long page.  The pointer rests at `at` while
+    /// the wheel turns.  Gives what the view took of the wheel and how
+    /// far the area scrolled.
+    fn turned_at(at: egui::Pos2) -> (f32, f32) {
+        let ctx = egui::Context::default();
+        let (mut taken, mut scrolled) = (0.0, 0.0);
+        for frame in 0..12 {
+            let mut input = sized([200.0, 100.0]);
+            input.events.push(egui::Event::PointerMoved(at));
+            if frame == 2 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -60.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let area = egui::ScrollArea::vertical().show(ui, |ui| {
+                    let (_, response) =
+                        ui.allocate_exact_size(vec2(80.0, 80.0), egui::Sense::click_and_drag());
+                    taken += super::wheel(ui, &response);
+                    ui.allocate_space(vec2(80.0, 2000.0));
+                });
+                scrolled = area.state.clamped_offset().y;
+            });
+            out.textures_delta.clear();
+        }
+        (taken, scrolled)
+    }
+
+    #[test]
+    fn the_wheel_over_the_view_zooms_and_does_not_scroll_the_pane() {
+        let (taken, scrolled) = turned_at(pos2(40.0, 40.0));
+        assert!(taken < -1.0, "the view took {taken}");
+        assert_eq!(scrolled, 0.0);
+    }
+
+    #[test]
+    fn the_wheel_beside_the_view_scrolls_the_pane() {
+        let (taken, scrolled) = turned_at(pos2(40.0, 92.0));
+        assert_eq!(taken, 0.0);
+        assert!(scrolled > 1.0, "the pane scrolled {scrolled}");
     }
 }
 
