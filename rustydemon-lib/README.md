@@ -4,7 +4,7 @@ A Rust library for reading CASC (Content-Addressable Storage Container)
 archives from local game installations.
 
 It is the engine behind [Rusty Demon](https://github.com/HoldMyBeer-gg/rustydemon),
-a cross-platform CASC explorer, and has no GUI dependencies of its own.
+a cross-platform game archive explorer, and has no GUI dependencies of its own.
 
 ## Install
 
