@@ -185,6 +185,45 @@ fn a_mip_too_big_to_show_is_passed_over_for_a_smaller_one() {
     assert_eq!(out.texture_pixels.unwrap().1, 4);
 }
 
+/// The window can only draw a picture so big.  A wider one is drawn with
+/// pixels left out, and kept whole for export.
+#[test]
+fn a_picture_wider_than_the_window_can_draw_is_thinned_for_the_screen() {
+    let limit = egui::Context::default().input(|i| i.max_texture_side);
+    let (w, h) = (limit * 2 + 6, 3);
+    let stored: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, 0, 0, 255]).collect();
+    let (header, second) = a_texture(
+        "PF_B8G8R8A8",
+        (w as i32, h as i32),
+        &[inline(w as i32, h as i32, &stored)],
+    );
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    let (rgba, kept_w, kept_h) = out.texture_pixels.expect("pixels");
+    assert_eq!((kept_w as usize, kept_h as usize), (w, h));
+    assert_eq!(rgba.len(), w * h * 4);
+    let drawn = out.texture.expect("a picture").size();
+    assert!(drawn[0] <= limit && drawn[1] <= limit, "{drawn:?}");
+    assert_eq!(drawn, [w.div_ceil(3), 1]);
+}
+
+#[test]
+fn every_nth_pixel_is_kept_when_thinning() {
+    // 5 by 3, each pixel numbered in its red channel.
+    let rgba: Vec<u8> = (0..15u8).flat_map(|i| [i, 0, 0, 255]).collect();
+    let (thin, w, h) = thinned(&rgba, 5, 3, 3);
+    assert_eq!((w, h), (3, 2));
+    let reds: Vec<u8> = thin.chunks(4).map(|p| p[0]).collect();
+    assert_eq!(reds, [0, 2, 4, 10, 12, 14]);
+    // A picture that fits is left as it is.
+    let (same, w, h) = thinned(&rgba, 5, 3, 5);
+    assert_eq!((same.len(), w, h), (60, 5, 3));
+    // Nothing to draw on, or nothing to draw.
+    assert_eq!(thinned(&rgba, 5, 3, 0).0.len(), 0);
+    assert_eq!(thinned(&[], 0, 0, 8), (vec![], 0, 0));
+    // Fewer bytes than the size says.
+    let _ = thinned(&rgba[..7], 5, 3, 2);
+}
+
 #[test]
 fn broken_halves_are_said_and_do_not_panic() {
     let (header, second) = a_texture("PF_DXT1", (4, 4), &[inline(4, 4, &RED)]);

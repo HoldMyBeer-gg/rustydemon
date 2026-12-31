@@ -83,6 +83,27 @@ fn pixels(format: &str, w: usize, h: usize, bytes: &[u8]) -> Result<Vec<u8>, Str
     }
 }
 
+/// A picture small enough to draw: `rgba` with pixels left out so that
+/// neither side is over `limit`, and its new size.
+pub fn thinned(rgba: &[u8], w: usize, h: usize, limit: usize) -> (Vec<u8>, usize, usize) {
+    if limit == 0 || w == 0 || h == 0 {
+        return (Vec::new(), 0, 0);
+    }
+    // Keep one pixel of every `step` each way.
+    let step = w.max(h).div_ceil(limit).max(1);
+    let (thin_w, thin_h) = (w.div_ceil(step), h.div_ceil(step));
+    let (stored, _) = rgba.as_chunks::<4>();
+    let mut out = Vec::with_capacity(thin_w.saturating_mul(thin_h).saturating_mul(4));
+    for row in stored.chunks(w).step_by(step).take(thin_h) {
+        // A last row cut short is filled out, so the size stays true.
+        for x in (0..w).step_by(step) {
+            out.extend_from_slice(row.get(x).unwrap_or(&[0; 4]));
+        }
+    }
+    out.resize(thin_w.saturating_mul(thin_h).saturating_mul(4), 0);
+    (out, thin_w, thin_h)
+}
+
 /// What the panel shows of a texture.
 struct Shown {
     texture: Texture,
@@ -172,9 +193,13 @@ impl PreviewPlugin for UnrealTexturePreview {
         match show(filename, data, siblings) {
             Ok(Shown { texture, mip, rgba }) => {
                 let (w, h) = (mip.width, mip.height);
+                // The window draws pictures up to a size its graphics card
+                // sets.  A bigger one is thinned for the screen only.
+                let limit = ctx.input(|i| i.max_texture_side);
+                let (drawn, dw, dh) = thinned(&rgba, w as usize, h as usize, limit);
                 out.texture = Some(ctx.load_texture(
                     "unreal_texture",
-                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+                    egui::ColorImage::from_rgba_unmultiplied([dw, dh], &drawn),
                     egui::TextureOptions::default(),
                 ));
                 let mips = texture.mips.len();
