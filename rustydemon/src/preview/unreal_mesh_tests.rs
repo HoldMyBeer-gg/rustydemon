@@ -1,0 +1,316 @@
+//! Tests for the Unreal mesh preview, on packages built by hand.
+
+use std::collections::HashMap;
+
+use rustydemon_unreal::{
+    material::fixture::material,
+    mesh::fixture::{skeletal_mesh, triangle, LodSpec},
+    package::fixture::{package, ImportSpec},
+    texture::fixture::{inline, texture},
+};
+
+use super::unreal_mesh::*;
+use super::PreviewPlugin;
+
+/// The two halves of a package holding one object, named by the name at
+/// `named`, of the class the first import is.
+fn halves(names: &[&str], imports: &[ImportSpec], named: i32, data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let size = data.len() as i64;
+    let at = package(names, imports, &[(-1, (named, 0), size, 0)]).len() as i64;
+    let header = package(names, imports, &[(-1, (named, 0), size, at)]);
+    let mut second = data.to_vec();
+    second.extend([0xC1, 0x83, 0x2A, 0x9E]);
+    (header, second)
+}
+
+const MESH_NAMES: &[&str] = &[
+    "None",
+    "Root",
+    "Spine",
+    "Skin",
+    "SkeletalMesh",
+    "/Script/Engine",
+    "Class",
+    "/Script/CoreUObject",
+    "SK_Thing",
+    "MaterialInstanceConstant",
+    "MI_Skin",
+    "/Game/Art/MI_Skin",
+    "Package",
+];
+
+/// A mesh of `lods` whose one material is `/Game/Art/MI_Skin`.
+fn a_mesh(lods: &[LodSpec]) -> (Vec<u8>, Vec<u8>) {
+    let imports = [(7, 6, 0, 4), (5, 9, -3, 10), (7, 12, 0, 11)];
+    let data = skeletal_mesh(0, &[(-2, 3)], &[(1, -1), (2, 0)], lods);
+    halves(MESH_NAMES, &imports, 8, &data)
+}
+
+/// A material named `MI_Skin`.  Its imports: -2 is the texture
+/// `/Game/Art/T_Red` and -4 the material `/Game/Art/MI_Parent`.
+fn a_material(parent: Option<i32>, textures: &[(&str, i32)]) -> (Vec<u8>, Vec<u8>) {
+    let (mut names, data) = material(parent, textures);
+    let n = names.len() as i32;
+    names.extend(
+        [
+            "/Script/Engine",
+            "Class",
+            "/Script/CoreUObject",
+            "MaterialInstanceConstant",
+            "MI_Skin",
+            "T_Red",
+            "/Game/Art/T_Red",
+            "Package",
+            "Texture2D",
+            "MI_Parent",
+            "/Game/Art/MI_Parent",
+        ]
+        .map(String::from),
+    );
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let imports = [
+        (n + 2, n + 1, 0, n + 3),
+        (n, n + 8, -3, n + 5),
+        (n + 2, n + 7, 0, n + 6),
+        (n, n + 3, -5, n + 9),
+        (n + 2, n + 7, 0, n + 10),
+    ];
+    halves(&names, &imports, n + 4, &data)
+}
+
+/// A 4 by 4 texture, all red, half see-through.
+fn a_texture() -> (Vec<u8>, Vec<u8>) {
+    let names = &[
+        "None",
+        "PF_B8G8R8A8",
+        "Texture2D",
+        "/Script/Engine",
+        "Class",
+        "/Script/CoreUObject",
+        "T_Red",
+    ];
+    let pixels: Vec<u8> = [0, 0, 255, 128].repeat(16);
+    let data = texture(0, (1, "PF_B8G8R8A8"), (4, 4), &[inline(4, 4, &pixels)]);
+    halves(names, &[(5, 4, 0, 2)], 6, &data)
+}
+
+fn build(name: &str, header: &[u8], others: &[(&str, &[u8])]) -> super::PreviewOutput {
+    let files: HashMap<&str, &[u8]> = others.iter().copied().collect();
+    build_with(name, header, &|path: &str| {
+        files.get(path).map(|b| b.to_vec())
+    })
+}
+
+const PATH: &str = "Game/Content/Art/SK_Thing.uasset";
+const SECOND: &str = "Game/Content/Art/SK_Thing.uexp";
+const MATERIAL: &str = "Game/Content/Art/MI_Skin.uasset";
+const MATERIAL_2: &str = "Game/Content/Art/MI_Skin.uexp";
+const PARENT: &str = "Game/Content/Art/MI_Parent.uasset";
+const PARENT_2: &str = "Game/Content/Art/MI_Parent.uexp";
+const TEXTURE: &str = "Game/Content/Art/T_Red.uasset";
+const TEXTURE_2: &str = "Game/Content/Art/T_Red.uexp";
+
+#[test]
+fn a_package_holding_a_skeletal_mesh_is_claimed() {
+    let (header, _) = a_mesh(&[triangle()]);
+    assert!(UnrealMeshPreview.can_preview(PATH, &header));
+    assert!(!UnrealMeshPreview.can_preview(SECOND, &header));
+    let (texture, _) = a_texture();
+    assert!(!UnrealMeshPreview.can_preview(PATH, &texture));
+    assert!(!UnrealMeshPreview.can_preview(PATH, b"not a package"));
+    assert!(!UnrealMeshPreview.can_preview(PATH, &[]));
+}
+
+#[test]
+fn the_most_detailed_level_is_drawn() {
+    let far = LodSpec {
+        indices: vec![2, 1, 0],
+        ..triangle()
+    };
+    let (header, second) = a_mesh(&[triangle(), far]);
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    let mesh = out.mesh3d.expect("a mesh");
+    // The game's Y runs the other way.
+    assert_eq!(
+        mesh.positions,
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -2.0, 0.5]]
+    );
+    assert_eq!(mesh.uvs, triangle().uvs);
+    assert_eq!(mesh.indices, [0, 1, 2]);
+    assert_eq!(mesh.bbox_min, [0.0, -2.0, 0.0]);
+    assert_eq!(mesh.bbox_max, [1.0, 0.0, 0.5]);
+    assert_eq!(mesh.batches.len(), 1);
+    let batch = mesh.batches[0];
+    assert_eq!(
+        (batch.start_index, batch.index_count, batch.material_id),
+        (0, 3, 0)
+    );
+    let text = out.text.unwrap();
+    assert!(text.contains("2 bones"), "{text}");
+    assert!(text.contains("3 vertices"), "{text}");
+    assert!(text.contains("1 triangle"), "{text}");
+    assert!(text.contains("2 levels of detail"), "{text}");
+    let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
+    assert_eq!(labels, ["Export As OBJ"]);
+}
+
+#[test]
+fn a_material_that_cannot_be_found_is_said_and_left_unpainted() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    let mesh = out.mesh3d.expect("a mesh");
+    assert_eq!(mesh.materials.len(), 1);
+    assert!(mesh.materials[0].rgba.is_none());
+    let text = out.text.unwrap();
+    assert!(text.contains("Skin"), "{text}");
+    assert!(text.contains(MATERIAL), "{text}");
+    assert!(text.contains("not painted"), "{text}");
+}
+
+#[test]
+fn a_material_is_painted_with_its_colour_texture() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let (material, material_2) = a_material(None, &[("Mask", 0), ("NPR_ColoEmisMaskTex", -2)]);
+    let (texture, texture_2) = a_texture();
+    let out = build(
+        PATH,
+        &header,
+        &[
+            (SECOND, &second),
+            (MATERIAL, &material),
+            (MATERIAL_2, &material_2),
+            (TEXTURE, &texture),
+            (TEXTURE_2, &texture_2),
+        ],
+    );
+    let mesh = out.mesh3d.expect("a mesh");
+    let painted = &mesh.materials[0];
+    assert_eq!((painted.width, painted.height), (4, 4));
+    // The alpha of a colour texture is a mask, not how see-through it is.
+    let rgba = painted.rgba.as_ref().expect("pixels");
+    assert!(rgba.chunks(4).all(|p| p == [255, 0, 0, 255]));
+    let text = out.text.unwrap();
+    assert!(text.contains(TEXTURE), "{text}");
+    assert!(text.contains("NPR_ColoEmisMaskTex"), "{text}");
+    let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
+    assert_eq!(labels, ["Export As OBJ", "Export As OBJ + MTL"]);
+}
+
+#[test]
+fn a_material_with_no_colour_of_its_own_takes_its_parents() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let (material, material_2) = a_material(Some(-4), &[("Mask", -2)]);
+    let (parent, parent_2) = a_material(None, &[("BaseColor", -2)]);
+    let (texture, texture_2) = a_texture();
+    let out = build(
+        PATH,
+        &header,
+        &[
+            (SECOND, &second),
+            (MATERIAL, &material),
+            (MATERIAL_2, &material_2),
+            (PARENT, &parent),
+            (PARENT_2, &parent_2),
+            (TEXTURE, &texture),
+            (TEXTURE_2, &texture_2),
+        ],
+    );
+    assert!(out.mesh3d.expect("a mesh").materials[0].rgba.is_some());
+}
+
+#[test]
+fn materials_that_are_each_others_parents_end() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let (material, material_2) = a_material(Some(-4), &[]);
+    // The parent's parent is itself.
+    let out = build(
+        PATH,
+        &header,
+        &[
+            (SECOND, &second),
+            (MATERIAL, &material),
+            (MATERIAL_2, &material_2),
+            (PARENT, &material),
+            (PARENT_2, &material_2),
+        ],
+    );
+    let text = out.text.unwrap();
+    assert!(text.contains("not painted"), "{text}");
+    assert!(out.mesh3d.expect("a mesh").materials[0].rgba.is_none());
+}
+
+#[test]
+fn a_missing_or_broken_second_file_is_said() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let out = build(PATH, &header, &[]);
+    assert!(out.mesh3d.is_none());
+    assert!(out.text.unwrap().contains(SECOND));
+    for len in 0..second.len() - 10 {
+        let out = build(PATH, &header, &[(SECOND, &second[..len])]);
+        assert!(out.mesh3d.is_none(), "{len}");
+        assert!(out.text.unwrap().contains("Could not read it"), "{len}");
+    }
+}
+
+#[test]
+fn broken_materials_and_textures_do_not_panic() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let (material, material_2) = a_material(None, &[("BaseColor", -2)]);
+    let (texture, texture_2) = a_texture();
+    for (len_m, len_t) in (0..material_2.len())
+        .map(|l| (l, texture_2.len()))
+        .chain((0..texture_2.len()).map(|l| (material_2.len(), l)))
+    {
+        let out = build(
+            PATH,
+            &header,
+            &[
+                (SECOND, &second),
+                (MATERIAL, &material),
+                (MATERIAL_2, &material_2[..len_m]),
+                (TEXTURE, &texture),
+                (TEXTURE_2, &texture_2[..len_t]),
+            ],
+        );
+        assert!(out.mesh3d.is_some());
+    }
+}
+
+#[test]
+fn a_mesh_with_no_level_of_detail_is_said() {
+    let (header, second) = a_mesh(&[]);
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    assert!(out.mesh3d.is_none());
+    assert!(out.text.unwrap().contains("no level of detail"));
+}
+
+/// Draws the mesh `UNREAL_MESH` names, of the install the folder
+/// `UNREAL_INSTALL` names, and prints what the panel would say.  Does
+/// nothing when they are not set.
+#[test]
+fn a_real_mesh_is_drawn() {
+    let (Some(root), Ok(path)) = (
+        std::env::var_os("UNREAL_INSTALL"),
+        std::env::var("UNREAL_MESH"),
+    ) else {
+        return;
+    };
+    let install = rustydemon_unreal::Install::open(std::path::Path::new(&root)).unwrap();
+    let by_name = |p: &str| install.read_path(p).and_then(Result::ok);
+    let header = by_name(&path).expect("the mesh");
+    let out = build_with(&path, &header, &by_name);
+    println!("{}", out.text.unwrap_or_default());
+    let mesh = out.mesh3d.expect("a mesh");
+    println!(
+        "{} vertices, {} indices, {} batches, {} of {} materials painted",
+        mesh.positions.len(),
+        mesh.indices.len(),
+        mesh.batches.len(),
+        mesh.materials.iter().filter(|m| m.rgba.is_some()).count(),
+        mesh.materials.len()
+    );
+    if let Ok(to) = std::env::var("UNREAL_OBJ") {
+        let obj = super::encode_obj_with_materials(&mesh, std::path::Path::new(&to)).unwrap();
+        std::fs::write(&to, obj).unwrap();
+    }
+}

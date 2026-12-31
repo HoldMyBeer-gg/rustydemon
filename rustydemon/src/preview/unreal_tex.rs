@@ -16,7 +16,7 @@ const CLASS: &str = "Texture2D";
 const MAX_SIDE: u32 = 8192;
 
 /// A file beside the header: the same path with another extension.
-fn beside(filename: &str, extension: &str) -> String {
+pub(super) fn beside(filename: &str, extension: &str) -> String {
     let stem = filename.strip_suffix(".uasset").unwrap_or(filename);
     format!("{stem}.{extension}")
 }
@@ -105,13 +105,19 @@ pub fn thinned(rgba: &[u8], w: usize, h: usize, limit: usize) -> (Vec<u8>, usize
 }
 
 /// What the panel shows of a texture.
-struct Shown {
-    texture: Texture,
-    mip: Mip,
-    rgba: Vec<u8>,
+pub(super) struct Shown {
+    pub texture: Texture,
+    pub mip: Mip,
+    pub rgba: Vec<u8>,
 }
 
-fn show(filename: &str, header: &[u8], siblings: &SiblingFetcher<'_>) -> Result<Shown, String> {
+/// The biggest mip of a texture that can be read, from its header file
+/// and a way to read the files beside it.
+pub(super) fn show(
+    filename: &str,
+    header: &[u8],
+    by_name: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Shown, String> {
     let package = Package::parse(header).map_err(|e| e.to_string())?;
     let export = package
         .exports
@@ -119,7 +125,7 @@ fn show(filename: &str, header: &[u8], siblings: &SiblingFetcher<'_>) -> Result<
         .find(|e| package.class_of(e) == Some(CLASS))
         .ok_or("the package holds no texture")?;
     let second_path = beside(filename, "uexp");
-    let second = (siblings.by_name)(&second_path)
+    let second = by_name(&second_path)
         .ok_or_else(|| format!("its data is in {second_path}, which could not be read"))?;
     let data = package.data(export, &second).map_err(|e| e.to_string())?;
     let texture = Texture::parse(&package.names, data).map_err(|e| e.to_string())?;
@@ -136,10 +142,10 @@ fn show(filename: &str, header: &[u8], siblings: &SiblingFetcher<'_>) -> Result<
         let other = match mip.place {
             Place::Inline { .. } => None,
             Place::Bulk { .. } => bulk
-                .get_or_insert_with(|| (siblings.by_name)(&beside(filename, "ubulk")))
+                .get_or_insert_with(|| by_name(&beside(filename, "ubulk")))
                 .as_deref(),
             Place::Optional { .. } => optional
-                .get_or_insert_with(|| (siblings.by_name)(&beside(filename, "uptnl")))
+                .get_or_insert_with(|| by_name(&beside(filename, "uptnl")))
                 .as_deref(),
         };
         let bytes = match texture.bytes(mip, data, other) {
@@ -190,7 +196,7 @@ impl PreviewPlugin for UnrealTexturePreview {
         siblings: &SiblingFetcher<'_>,
     ) -> PreviewOutput {
         let mut out = PreviewOutput::new();
-        match show(filename, data, siblings) {
+        match show(filename, data, siblings.by_name) {
             Ok(Shown { texture, mip, rgba }) => {
                 let (w, h) = (mip.width, mip.height);
                 // The window draws pictures up to a size its graphics card

@@ -37,6 +37,12 @@ pub struct Property<'a> {
     pub value: &'a [u8],
 }
 
+/// The properties at the front of an object's data, up to the one named
+/// `None`.
+pub fn of<'a>(names: &[String], data: &'a [u8]) -> Result<Vec<Property<'a>>, PakError> {
+    read(names, &mut Bytes::new(data))
+}
+
 /// Read properties up to the one named `None`, leaving `r` after it.
 pub(crate) fn read<'a>(names: &[String], r: &mut Bytes<'a>) -> Result<Vec<Property<'a>>, PakError> {
     let mut out = Vec::new();

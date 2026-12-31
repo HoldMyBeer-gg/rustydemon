@@ -45,6 +45,9 @@ const NAME_AT_LEAST: usize = 8;
 const IMPORT: usize = 28;
 const EXPORT: usize = 104;
 
+/// The most objects followed outward to find what one sits in.
+pub const MAX_OUTERS: usize = 32;
+
 /// An object the package uses from another package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
@@ -164,6 +167,23 @@ impl Package {
         }
     }
 
+    /// The package an imported object is in, such as
+    /// `/Game/Art/Hero/T_Hero_D`: the outermost of what it sits in.
+    /// `None` for an object of this package, or one that is not there.
+    pub fn package_of(&self, object: i32) -> Option<&str> {
+        let mut at = object;
+        // What an object sits in is a short chain; one that loops ends.
+        for _ in 0..MAX_OUTERS {
+            let place = usize::try_from(at.checked_neg()?.checked_sub(1)?).ok()?;
+            let import = self.imports.get(place)?;
+            if import.outer == 0 {
+                return (import.class == "Package").then_some(import.name.as_str());
+            }
+            at = import.outer;
+        }
+        None
+    }
+
     /// An export's bytes, out of the `.uexp` file that goes with the header.
     pub fn data<'a>(&self, export: &Export, uexp: &'a [u8]) -> Result<&'a [u8], PakError> {
         let outside = || PakError::Malformed(format!("{} lies outside its file", export.name));
@@ -213,6 +233,33 @@ fn table(
             "a count of {count} is more than the data left"
         ))),
     }
+}
+
+/// The file a package is kept in, for a project whose folder is
+/// `project`: `/Game/Art/T_D` is `<project>/Content/Art/T_D.uasset` and
+/// `/Engine/X` is `Engine/Content/X.uasset`.  `None` for a package of
+/// code, or a path with a part that names no file.
+pub fn file_of(project: &str, package: &str) -> Option<String> {
+    let whole = |part: &str| {
+        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', ':', '\0'])
+    };
+    let mut parts = package.strip_prefix('/')?.split('/');
+    let root = match parts.next()? {
+        "Game" if whole(project) && !project.contains('/') => project,
+        "Engine" => "Engine",
+        _ => return None,
+    };
+    let mut out = format!("{root}/Content");
+    let mut any = false;
+    for part in parts {
+        if !whole(part) {
+            return None;
+        }
+        out.push('/');
+        out.push_str(part);
+        any = true;
+    }
+    any.then(|| out + ".uasset")
 }
 
 /// A name, read as its place in the list and its number.
@@ -390,6 +437,72 @@ mod tests {
         let p = Package::parse(&bytes).unwrap();
         assert_eq!(p.exports[0].name, "Bone_0");
         assert_eq!(p.exports[1].name, "Bone_11");
+    }
+
+    #[test]
+    fn names_the_package_an_import_is_in() {
+        let bytes = package(
+            &[
+                "/Script/Engine",
+                "Texture2D",
+                "T_D",
+                "/Game/Art/T_D",
+                "Package",
+                "Inner",
+            ],
+            &[
+                // A texture in a package, and something inside the texture.
+                (0, 1, -2, 2),
+                (0, 4, 0, 3),
+                (0, 1, -1, 5),
+                // Two that sit in each other, and one in nothing there.
+                (0, 1, -5, 2),
+                (0, 1, -4, 2),
+                (0, 1, -99, 2),
+                (0, 1, 3, 2),
+            ],
+            &[(0, (0, 0), 0, 200)],
+        );
+        let p = Package::parse(&bytes).unwrap();
+        assert_eq!(p.package_of(-1), Some("/Game/Art/T_D"));
+        assert_eq!(p.package_of(-3), Some("/Game/Art/T_D"));
+        // A package is in itself.
+        assert_eq!(p.package_of(-2), Some("/Game/Art/T_D"));
+        for object in [0, 1, -4, -5, -6, -7, -8, i32::MIN, i32::MAX] {
+            assert_eq!(p.package_of(object), None, "{object}");
+        }
+    }
+
+    #[test]
+    fn names_the_file_of_a_package() {
+        assert_eq!(
+            file_of("UE_game", "/Game/Art/Hero/T_Hero_D").as_deref(),
+            Some("UE_game/Content/Art/Hero/T_Hero_D.uasset")
+        );
+        assert_eq!(
+            file_of("UE_game", "/Engine/EngineResources/DefaultTexture").as_deref(),
+            Some("Engine/Content/EngineResources/DefaultTexture.uasset")
+        );
+        for bad in [
+            "",
+            "/",
+            "/Game",
+            "/Game/",
+            "Game/Art/T",
+            "/Script/Engine",
+            "/Game/../../etc/passwd",
+            "/Game/Art/./T",
+            "/Game/Art//T",
+            "/Game/Art/T/",
+            "/Game/C:/T",
+            "/Game/Art\\T",
+            "/Game/Art/T\0",
+        ] {
+            assert_eq!(file_of("UE_game", bad), None, "{bad:?}");
+        }
+        for project in ["", "..", "a/b", "a\\b", "C:"] {
+            assert_eq!(file_of(project, "/Game/T"), None, "{project:?}");
+        }
     }
 
     #[test]
