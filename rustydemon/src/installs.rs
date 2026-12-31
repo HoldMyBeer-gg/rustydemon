@@ -136,13 +136,15 @@ pub fn game_dirs(places: &[Place]) -> Vec<PathBuf> {
 }
 
 /// Whether `dir` is a game install: a `.build.info`, the `.build.config`
-/// that is all a Steam static container has, a Frostbite `Data/` folder, or
-/// the `Assets/` archives of Star Wars: The Old Republic.
+/// that is all a Steam static container has, a Frostbite `Data/` folder,
+/// the `Assets/` archives of Star Wars: The Old Republic, or the paks of an
+/// Unreal Engine game that open.
 fn is_game(dir: &Path) -> bool {
     dir.join(".build.info").exists()
         || rustydemon_lib::CascConfig::static_build_config(dir).is_some()
         || rustydemon_lib::CascConfig::is_frostbite(dir)
         || rustydemon_lib::CascConfig::is_swtor(dir)
+        || rustydemon_lib::CascConfig::is_unreal(dir)
 }
 
 fn look(place: &Place, found: &mut Vec<PathBuf>) {
@@ -469,6 +471,32 @@ mod tests {
 
     /// A Frostbite game has no build files at all: a catalogue beside a
     /// layout table under `Data/` is what marks it.
+    /// An Unreal game has no product of its own to name it by, so it is
+    /// listed under its folder's name.
+    #[test]
+    fn finds_an_unreal_install_and_names_it_by_its_folder() {
+        let s = Scratch::new("unreal");
+        let common = s.0.join("Steam/steamapps/common");
+        let game = common.join("Torchlight Infinite");
+        let paks = game.join("UE_game/Content/Paks");
+        std::fs::create_dir_all(&paks).unwrap();
+        std::fs::write(
+            paks.join("pakchunk0-WindowsNoEditor.pak"),
+            rustydemon_unreal::install::fixture::holding(&[("a.txt", b"one")]),
+        )
+        .unwrap();
+        // A game with a Paks folder of something else is no install.
+        let other = common.join("Some Other Game/Game/Content/Paks");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("data.pak"), b"not a pak at all").unwrap();
+        let found = game_dirs(&[Place::Steam(s.0.join("Steam"))]);
+        assert_eq!(found, vec![game.clone()]);
+        assert_eq!(
+            labelled(found),
+            [("Torchlight Infinite [Steam]".to_owned(), game)]
+        );
+    }
+
     #[test]
     fn finds_an_old_republic_install() {
         let s = Scratch::new("swtor");

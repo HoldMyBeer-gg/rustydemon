@@ -3,6 +3,7 @@
 //! A pak is read from its end.  The last bytes are a footer of a fixed
 //! size, which says where the index is.  The index lists the files: see
 //! [`index`] for its layout.  [`Pak`] does all of it.
+//! [`Install`] opens every pak of a game at once.
 //!
 //! The files inside are mostly cooked packages, in two halves.
 //! [`Package`] reads the header half: see [`package`].
@@ -36,6 +37,7 @@
 mod bytes;
 pub mod footer;
 pub mod index;
+pub mod install;
 pub(crate) mod key;
 pub mod package;
 pub mod pak;
@@ -44,6 +46,7 @@ pub mod texture;
 
 pub use footer::{Dialect, Footer};
 pub use index::{Entry, File, IndexHeader, Region};
+pub use install::{is_install, Install, InstallFile};
 pub use key::Key;
 pub use package::{Export, Import, Package};
 pub use pak::Pak;
@@ -57,6 +60,8 @@ pub enum PakError {
     Io(#[from] std::io::Error),
     #[error("not a pak archive")]
     NotAPak,
+    #[error("no Unreal pak was found under {0}")]
+    NotAnInstall(std::path::PathBuf),
     #[error("pak version {0} is not one this reader knows")]
     UnsupportedVersion(u32),
     #[error("this pak is encrypted and no key was given")]

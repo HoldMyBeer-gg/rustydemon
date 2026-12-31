@@ -13,6 +13,7 @@ pub mod mpk;
 pub mod myp;
 pub mod s1;
 pub mod tvfs;
+pub mod unreal;
 pub mod wow;
 
 use std::collections::HashMap;

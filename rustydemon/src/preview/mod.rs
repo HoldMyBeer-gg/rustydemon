@@ -76,6 +76,9 @@ pub mod pow;
 pub mod tex;
 pub mod text;
 pub mod texture;
+pub mod unreal_tex;
+#[cfg(test)]
+mod unreal_tex_tests;
 pub mod vid;
 #[cfg(test)]
 mod viewers_tests;
@@ -331,6 +334,8 @@ pub enum Family {
     Frostbite,
     /// Star Wars: The Old Republic.
     OldRepublic,
+    /// Games on Unreal Engine.
+    Unreal,
 }
 
 impl Family {
@@ -339,6 +344,7 @@ impl Family {
             rustydemon_lib::GameType::Anbs => Family::Messiah,
             rustydemon_lib::GameType::DragonAgeInquisition => Family::Frostbite,
             rustydemon_lib::GameType::OldRepublic => Family::OldRepublic,
+            rustydemon_lib::GameType::Unreal => Family::Unreal,
             _ => Family::Blizzard,
         }
     }
@@ -418,6 +424,8 @@ pub fn registry() -> Vec<Box<dyn PreviewPlugin>> {
         Box::new(frostbite_tex::FrostbiteTexturePreview),
         Box::new(frostbite_mesh::FrostbiteMeshPreview),
         Box::new(gawb::GawbPreview),
+        // Unreal packages, by what the header says they hold.
+        Box::new(unreal_tex::UnrealTexturePreview),
         Box::new(adt::AdtPreview),
         Box::new(db_preview::Db2Preview),
         Box::new(pow::PowPreview),

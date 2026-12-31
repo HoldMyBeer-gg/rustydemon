@@ -3962,6 +3962,7 @@ dependencies = [
  "rustydemon-mdx",
  "rustydemon-messiah",
  "rustydemon-myp",
+ "rustydemon-unreal",
  "texture2ddecoder",
  "wgpu",
  "winresource",
@@ -4036,6 +4037,7 @@ dependencies = [
  "rustydemon-messiah",
  "rustydemon-mpk",
  "rustydemon-myp",
+ "rustydemon-unreal",
  "thiserror 2.0.18",
  "ureq",
 ]

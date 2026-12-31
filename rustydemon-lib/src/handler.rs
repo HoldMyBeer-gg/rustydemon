@@ -104,6 +104,9 @@ pub struct CascHandler {
     /// MYP archives: present only for Star Wars: The Old Republic.  Keys
     /// from [`root::myp::key_for`] index into it.
     myp: Option<Arc<root::myp::MypStore>>,
+    /// The paks of an Unreal Engine game.  Keys from
+    /// [`root::unreal::key_for`] index into it.
+    unreal: Option<Arc<root::unreal::UnrealStore>>,
     /// Diablo Immortal's resource registry: names, types and dependencies
     /// of everything in the MPK packages.
     mpk_repository: Option<Arc<Repository>>,
@@ -161,6 +164,9 @@ impl CascHandler {
         }
         if CascConfig::is_swtor(base_path) {
             return Self::finish_myp(base_path);
+        }
+        if CascConfig::is_unreal(base_path) {
+            return Self::finish_unreal(base_path);
         }
 
         // Steam-style static-container installs ship only a `.build.config`
@@ -386,6 +392,7 @@ impl CascHandler {
             mpk: None,
             frostbite: None,
             myp: None,
+            unreal: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: cdn_fetcher,
@@ -438,6 +445,7 @@ impl CascHandler {
             mpk: None,
             frostbite: None,
             myp: None,
+            unreal: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -476,6 +484,7 @@ impl CascHandler {
             mpk: Some(Arc::new(archive)),
             frostbite: None,
             myp: None,
+            unreal: None,
             mpk_repository: repository,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -506,6 +515,33 @@ impl CascHandler {
             mpk: None,
             frostbite: Some(store),
             myp: None,
+            unreal: None,
+            mpk_repository: None,
+            #[cfg(feature = "cdn")]
+            cdn: None,
+            root: Box::new(root),
+            locale: LocaleFlags::ALL,
+            root_folder: None,
+            filenames: HashMap::new(),
+            data_files: Mutex::new(HashMap::new()),
+            validate_hashes: false,
+            texture_base_index: None,
+        })
+    }
+
+    /// Open the install of an Unreal Engine game: every pak under it.
+    fn finish_unreal(base_path: &std::path::Path) -> Result<Self, CascError> {
+        let install = rustydemon_unreal::Install::open(base_path).map_err(unreal_error)?;
+        let (store, root) = root::unreal::UnrealStore::new(install);
+        Ok(CascHandler {
+            config: CascConfig::for_unreal(base_path),
+            encoding: None,
+            local_index: None,
+            static_container: None,
+            mpk: None,
+            frostbite: None,
+            myp: None,
+            unreal: Some(Arc::new(store)),
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -535,6 +571,7 @@ impl CascHandler {
             mpk: None,
             frostbite: None,
             myp: Some(Arc::new(store)),
+            unreal: None,
             mpk_repository: None,
             #[cfg(feature = "cdn")]
             cdn: None,
@@ -844,6 +881,9 @@ impl CascHandler {
         if let Some(store) = &self.myp {
             return read_myp(store, ekey);
         }
+        if let Some(store) = &self.unreal {
+            return read_unreal(store, ekey);
+        }
         if let Some(container) = &self.static_container {
             // `open_by_ekey` autodetects BLTE vs raw zlib (D4's VFS roots
             // and locale manifests use `espec = z`, not BLTE).
@@ -1008,6 +1048,7 @@ impl CascHandler {
                 mpk: Some(Arc::clone(archive)),
                 frostbite: None,
                 myp: None,
+                unreal: None,
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -1027,6 +1068,7 @@ impl CascHandler {
                 mpk: None,
                 frostbite: Some(Arc::clone(store)),
                 myp: None,
+                unreal: None,
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -1046,6 +1088,27 @@ impl CascHandler {
                 mpk: None,
                 frostbite: None,
                 myp: Some(Arc::clone(store)),
+                unreal: None,
+                #[cfg(feature = "cdn")]
+                cdn: None,
+                #[cfg(feature = "cdn")]
+                cdn_archive: None,
+            });
+        }
+
+        if let Some(store) = &self.unreal {
+            return Ok(PreparedLoad {
+                storage_dir: None,
+                archive_index: 0,
+                offset: 0,
+                size: 0,
+                ekey,
+                validate_hashes: self.validate_hashes,
+                static_container: None,
+                mpk: None,
+                frostbite: None,
+                myp: None,
+                unreal: Some(Arc::clone(store)),
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -1068,6 +1131,7 @@ impl CascHandler {
                 mpk: None,
                 frostbite: None,
                 myp: None,
+                unreal: None,
                 #[cfg(feature = "cdn")]
                 cdn: None,
                 #[cfg(feature = "cdn")]
@@ -1119,6 +1183,7 @@ impl CascHandler {
             mpk: None,
             frostbite: None,
             myp: None,
+            unreal: None,
             #[cfg(feature = "cdn")]
             cdn: self.cdn.clone(),
             #[cfg(feature = "cdn")]
@@ -1157,6 +1222,8 @@ pub struct PreparedLoad {
     frostbite: Option<Arc<root::frostbite::FrostbiteStore>>,
     /// MYP archives, when the source is Star Wars: The Old Republic.
     myp: Option<Arc<root::myp::MypStore>>,
+    /// Paks, when the source is an Unreal Engine game.
+    unreal: Option<Arc<root::unreal::UnrealStore>>,
     #[cfg(feature = "cdn")]
     cdn: Option<std::sync::Arc<crate::cdn::CdnFetcher>>,
     /// Where the block sits inside a CDN archive, when the local index
@@ -1189,6 +1256,9 @@ impl PreparedLoad {
         }
         if let Some(store) = &self.myp {
             return read_myp(store, &self.ekey);
+        }
+        if let Some(store) = &self.unreal {
+            return read_unreal(store, &self.ekey);
         }
         // Static-container backend short-circuits: the container knows how
         // to resolve the EKey to a chunk file and decode the blob
@@ -1384,6 +1454,7 @@ mod missing_key_tests {
             mpk: None,
             frostbite: None,
             myp: None,
+            unreal: None,
             cdn: Some(unreachable_cdn(scratch_dir("preparedload-cache"))),
             cdn_archive: None,
         };
@@ -1425,6 +1496,7 @@ mod missing_key_tests {
             mpk: None,
             frostbite: None,
             myp: None,
+            unreal: None,
             cdn: Some(unreachable_cdn(scratch_dir("nolocal-cache"))),
             cdn_archive: None,
         };
@@ -1471,6 +1543,7 @@ mod missing_key_tests {
             mpk: None,
             frostbite: None,
             myp: None,
+            unreal: None,
             cdn: Some(Arc::new(cdn)),
             cdn_archive: Some(crate::types::CdnArchiveLocation {
                 archive: "c405cf87ca4ac10b3d7ae2d378ec1fd6".into(),
@@ -1511,6 +1584,21 @@ fn read_frostbite(
         .read(key)
         .ok_or_else(|| CascError::IndexNotFound(key.to_hex()))?
         .map_err(frostbite_error)
+}
+
+/// Read the Unreal file named by a key from [`root::unreal::key_for`].
+fn read_unreal(store: &root::unreal::UnrealStore, key: &Md5Hash) -> Result<Vec<u8>, CascError> {
+    store
+        .read(key)
+        .ok_or_else(|| CascError::IndexNotFound(key.to_hex()))?
+        .map_err(unreal_error)
+}
+
+fn unreal_error(e: rustydemon_unreal::PakError) -> CascError {
+    match e {
+        rustydemon_unreal::PakError::Io(io) => CascError::Io(io),
+        other => CascError::InvalidData(other.to_string()),
+    }
 }
 
 /// Read the Old Republic file named by a key from [`root::myp::key_for`].
@@ -2045,6 +2133,96 @@ mod myp_tests {
             .set_len(8)
             .unwrap();
         assert!(handler.open_file_by_name(&unnamed()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod unreal_tests {
+    use rustydemon_unreal::install::fixture::holding;
+
+    use super::*;
+
+    /// A folder under the system's temporary one, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An install of a pak with two files and a patch with a newer copy
+    /// of one of them.
+    fn install(name: &str) -> Scratch {
+        let root = std::env::temp_dir().join(format!(
+            "rustydemon-lib-unreal-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let paks = root.join("Game/Content/Paks");
+        std::fs::create_dir_all(&paks).unwrap();
+        std::fs::write(
+            paks.join("base.pak"),
+            holding(&[("a.txt", b"old"), ("b.txt", b"bee")]),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("Saved")).unwrap();
+        std::fs::write(
+            root.join("Saved/Game_1_P.pak"),
+            holding(&[("a.txt", b"new")]),
+        )
+        .unwrap();
+        Scratch(root)
+    }
+
+    #[test]
+    fn opens_an_unreal_install_by_path() {
+        let inst = install("open");
+        let handler = CascHandler::open_local(&inst.0, "unreal").unwrap();
+        assert_eq!(handler.root_type_name(), "Unreal");
+        assert_eq!(handler.root_count(), 2);
+        assert_eq!(handler.config.game_type, crate::GameType::Unreal);
+        assert_eq!(
+            handler.open_file_by_name("Game/Content/b.txt").unwrap(),
+            b"bee"
+        );
+        // The patch's copy is the one read.
+        assert_eq!(
+            handler.open_file_by_name("Game/Content/a.txt").unwrap(),
+            b"new"
+        );
+        assert!(handler.open_file_by_name("Game/Content/c.txt").is_err());
+    }
+
+    #[test]
+    fn an_unreal_install_is_detected() {
+        let inst = install("detect");
+        assert!(CascConfig::is_unreal(&inst.0));
+        assert_eq!(
+            CascConfig::detect_products(&inst.0),
+            vec!["unreal".to_owned()]
+        );
+    }
+
+    #[test]
+    fn every_file_is_in_the_tree_without_a_listfile() {
+        let inst = install("tree");
+        let mut handler = CascHandler::open_local(&inst.0, "unreal").unwrap();
+        assert!(handler.has_builtin_paths());
+        handler.load_builtin_paths();
+        assert_eq!(handler.filename_count(), 2);
+        assert!(handler.file_exists_by_name("Game/Content/a.txt"));
+    }
+
+    #[test]
+    fn a_file_reads_by_its_key_and_through_a_prepared_load() {
+        let inst = install("key");
+        let handler = CascHandler::open_local(&inst.0, "unreal").unwrap();
+        let ckey = handler
+            .resolve_hash(jenkins96("Game/Content/b.txt"))
+            .unwrap();
+        assert_eq!(handler.open_by_ckey(&ckey).unwrap(), b"bee");
+        assert!(handler.open_by_ckey(&root::unreal::key_for(99)).is_err());
     }
 }
 

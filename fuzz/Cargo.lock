@@ -3861,6 +3861,7 @@ dependencies = [
  "rustydemon-mdx",
  "rustydemon-messiah",
  "rustydemon-myp",
+ "rustydemon-unreal",
  "texture2ddecoder",
  "wgpu",
  "winresource",
@@ -3931,6 +3932,7 @@ dependencies = [
  "rustydemon-messiah",
  "rustydemon-mpk",
  "rustydemon-myp",
+ "rustydemon-unreal",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -3980,7 +3982,9 @@ name = "rustydemon-unreal"
 version = "0.11.0"
 dependencies = [
  "aes",
+ "flate2",
  "hex-literal",
+ "rustydemon-oodle",
  "thiserror 2.0.21",
 ]
 
