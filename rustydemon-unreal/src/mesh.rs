@@ -218,37 +218,7 @@ impl SkeletalMesh {
             materials.push(Material { object, slot });
         }
 
-        let n = count(r, 12, MAX_BONES, "bones")?;
-        let mut bones = Vec::with_capacity(n);
-        for at in 0..n {
-            let name = package::name(names, r)?;
-            let parent = match r.i32()? {
-                -1 => None,
-                p => Some(
-                    usize::try_from(p)
-                        .ok()
-                        .filter(|p| *p < at)
-                        .ok_or_else(|| bad(format!("bone {at} has parent {p}")))?,
-                ),
-            };
-            bones.push(Bone {
-                name,
-                parent,
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                translation: [0.0; 3],
-                scale: [1.0; 3],
-            });
-        }
-        if count(r, 40, MAX_BONES, "rest poses")? != bones.len() {
-            return Err(bad("the rest poses do not match the bones"));
-        }
-        for bone in &mut bones {
-            bone.rotation = floats(r)?;
-            bone.translation = floats(r)?;
-            bone.scale = floats(r)?;
-        }
-        let n = count(r, 12, bones.len(), "bone names")?;
-        r.take(n.checked_mul(12).ok_or_else(|| bad("bone names"))?)?;
+        let bones = reference_skeleton(names, r)?;
 
         if r.i32()? == 0 {
             return Err(unsupported("meshes that are not cooked"));
@@ -266,6 +236,44 @@ impl SkeletalMesh {
             lods,
         })
     }
+}
+
+/// The bones of a mesh or of a skeleton: each bone's name and parent,
+/// each bone's rest pose, and a table from name to place, which is
+/// passed over.  A bone's parent comes before it.
+pub(crate) fn reference_skeleton(names: &[String], r: &mut Bytes) -> Result<Vec<Bone>, PakError> {
+    let n = count(r, 12, MAX_BONES, "bones")?;
+    let mut bones = Vec::with_capacity(n);
+    for at in 0..n {
+        let name = package::name(names, r)?;
+        let parent = match r.i32()? {
+            -1 => None,
+            p => Some(
+                usize::try_from(p)
+                    .ok()
+                    .filter(|p| *p < at)
+                    .ok_or_else(|| bad(format!("bone {at} has parent {p}")))?,
+            ),
+        };
+        bones.push(Bone {
+            name,
+            parent,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            translation: [0.0; 3],
+            scale: [1.0; 3],
+        });
+    }
+    if count(r, 40, MAX_BONES, "rest poses")? != bones.len() {
+        return Err(bad("the rest poses do not match the bones"));
+    }
+    for bone in &mut bones {
+        bone.rotation = floats(r)?;
+        bone.translation = floats(r)?;
+        bone.scale = floats(r)?;
+    }
+    let n = count(r, 12, bones.len(), "bone names")?;
+    r.take(n.checked_mul(12).ok_or_else(|| bad("bone names"))?)?;
+    Ok(bones)
 }
 
 /// One level of detail, or `None` for one left out of the cooked data.

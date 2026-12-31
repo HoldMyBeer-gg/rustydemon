@@ -45,6 +45,7 @@ pub mod mesh;
 pub mod package;
 pub mod pak;
 pub mod properties;
+pub mod skeleton;
 pub mod texture;
 
 pub use animation::Animation;
@@ -57,6 +58,7 @@ pub use mesh::SkeletalMesh;
 pub use package::{file_of, Export, Import, Package};
 pub use pak::Pak;
 pub use properties::Property;
+pub use skeleton::Skeleton;
 pub use texture::{Mip, Place, Texture};
 
 /// What can go wrong reading a pak.
