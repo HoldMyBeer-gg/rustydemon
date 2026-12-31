@@ -76,6 +76,9 @@ pub mod pow;
 pub mod tex;
 pub mod text;
 pub mod texture;
+pub mod unreal_mesh;
+#[cfg(test)]
+mod unreal_mesh_tests;
 pub mod unreal_tex;
 #[cfg(test)]
 mod unreal_tex_tests;
@@ -426,6 +429,7 @@ pub fn registry() -> Vec<Box<dyn PreviewPlugin>> {
         Box::new(gawb::GawbPreview),
         // Unreal packages, by what the header says they hold.
         Box::new(unreal_tex::UnrealTexturePreview),
+        Box::new(unreal_mesh::UnrealMeshPreview),
         Box::new(adt::AdtPreview),
         Box::new(db_preview::Db2Preview),
         Box::new(pow::PowPreview),
