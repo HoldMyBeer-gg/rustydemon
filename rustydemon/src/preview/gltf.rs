@@ -34,6 +34,32 @@ pub struct Part {
     /// to one. Empty for parts that are not skinned.
     pub skin: Vec<[(u16, f32); 4]>,
     pub indices: Vec<u32>,
+    /// How the part is laid over what is behind it.  Its material says
+    /// so in the file, as far as glTF has the words: see [`alpha_mode`].
+    pub blend: super::Blend,
+}
+
+/// How a glTF material treats its texture's alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Alpha {
+    /// Solid: alpha is ignored.
+    Opaque,
+    /// Cut out where alpha is below a half.
+    Mask,
+    /// Mixed with what is behind by alpha.
+    Blend,
+}
+
+/// The nearest glTF has to `blend`.  It has no word for adding to what
+/// is behind or multiplying it: one scaled by alpha is mixed by it, and
+/// the others are left solid.
+pub fn alpha_mode(blend: super::Blend) -> Alpha {
+    use super::Blend;
+    match blend {
+        Blend::AlphaKey => Alpha::Mask,
+        Blend::Alpha | Blend::AddAlpha => Alpha::Blend,
+        Blend::Opaque | Blend::Add | Blend::Mod | Blend::Mod2x => Alpha::Opaque,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -295,6 +321,8 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
 
     let mut images = Vec::new();
     let mut materials = Vec::new();
+    // The texture and the way of each material, in step with them.
+    let mut material_of: Vec<(&str, Alpha)> = Vec::new();
     // Identical images (one texture on several materials) are stored once.
     let mut stored: Vec<&[u8]> = Vec::new();
     for (name, png) in &m.textures {
@@ -309,10 +337,37 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
                 images.len() - 1
             }
         };
-        materials.push(format!(
-            "{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{image}}},\"metallicFactor\":0,\"roughnessFactor\":0.9}}}}",
-            quote(name)
-        ));
+        // One material for each way the texture is drawn, the solid one
+        // first; one drawn no way at all is kept, solid.
+        let mut ways: Vec<Alpha> = m
+            .parts
+            .iter()
+            .filter(|p| p.material.as_deref() == Some(name.as_str()))
+            .map(|p| alpha_mode(p.blend))
+            .collect();
+        ways.sort();
+        ways.dedup();
+        if ways.is_empty() {
+            ways.push(Alpha::Opaque);
+        }
+        let only = ways.len() == 1;
+        for way in ways {
+            let (suffix, said) = match way {
+                Alpha::Opaque => ("", ""),
+                Alpha::Mask => ("_mask", ",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5"),
+                Alpha::Blend => ("_blend", ",\"alphaMode\":\"BLEND\""),
+            };
+            let named = if only {
+                name.clone()
+            } else {
+                format!("{name}{suffix}")
+            };
+            material_of.push((name.as_str(), way));
+            materials.push(format!(
+                "{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{image}}},\"metallicFactor\":0,\"roughnessFactor\":0.9}}{said}}}",
+                quote(&named)
+            ));
+        }
     }
 
     let mut meshes = Vec::new();
@@ -383,7 +438,12 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
         let material = part
             .material
             .as_ref()
-            .and_then(|mat| m.textures.iter().position(|(name, _)| name == mat))
+            .and_then(|mat| {
+                let way = alpha_mode(part.blend);
+                material_of
+                    .iter()
+                    .position(|(name, w)| name == mat && *w == way)
+            })
             .map(|i| format!(",\"material\":{i}"))
             .unwrap_or_default();
         meshes.push(format!(

@@ -422,6 +422,7 @@ pub fn to_gltf(
         .iter()
         .filter_map(|&i| app.parts.get(i))
         .map(|p| gltf::Part {
+            blend: Default::default(),
             name: p.material.clone(),
             material: Some(p.material.clone()),
             positions: p.positions.clone(),

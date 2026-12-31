@@ -62,6 +62,7 @@ pub fn model(
         let mut part = gltf::Part {
             name: format!("part_{n}"),
             material: Some(texture_name(batch.material_id as usize)),
+            blend: batch.blend,
             ..Default::default()
         };
         // Each part carries only the vertices its triangles use, numbered
