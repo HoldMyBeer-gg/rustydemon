@@ -14,7 +14,8 @@ use rustydemon_unreal::{file_of, Material, Package, SkeletalMesh};
 use super::gltf;
 use super::unreal_tex::{beside, show};
 use super::{
-    ExportAction, Mesh3dCpu, MeshBatch, MeshMaterial, PreviewOutput, PreviewPlugin, SiblingFetcher,
+    Blend, ExportAction, Mesh3dCpu, MeshBatch, MeshMaterial, PreviewOutput, PreviewPlugin,
+    SiblingFetcher,
 };
 
 pub struct UnrealMeshPreview;
@@ -53,48 +54,109 @@ fn open(path: &str, by_name: ByName) -> Result<(Package, Vec<u8>), String> {
     Ok((package, second))
 }
 
+/// How the viewport lays a material of the game's blend mode over what
+/// is behind it.
+fn blend_of(mode: &str) -> Blend {
+    match mode {
+        "BLEND_Translucent" => Blend::Alpha,
+        "BLEND_Masked" => Blend::AlphaKey,
+        "BLEND_Additive" => Blend::Add,
+        "BLEND_Modulate" => Blend::Mod,
+        _ => Blend::Opaque,
+    }
+}
+
+/// The material in the file at `path`.
+fn material_at(path: &str, by_name: ByName) -> Result<(Package, Material), String> {
+    let (package, second) = open(path, by_name)?;
+    let export = package
+        .exports
+        .iter()
+        .find(|e| package.class_of(e) == Some(MATERIAL_CLASS))
+        .ok_or_else(|| format!("{path} holds no material made from another"))?;
+    let data = package
+        .data(export, &second)
+        .map_err(|e| format!("{path}: {e}"))?;
+    let material = Material::parse(&package.names, data).map_err(|e| format!("{path}: {e}"))?;
+    Ok((package, material))
+}
+
+/// What a material is painted with.
+struct Painted {
+    material: MeshMaterial,
+    blend: Blend,
+    /// A line for the panel: which texture it is.
+    said: String,
+}
+
 /// The colour texture of the material in the file at `path`, or of one
-/// it is made from, and a line saying which it is.
-fn colour(path: &str, project: &str, by_name: ByName) -> Result<(MeshMaterial, String), String> {
+/// it is made from, and how it blends: what the nearest of them says.
+fn colour(path: &str, project: &str, by_name: ByName) -> Result<Painted, String> {
     let mut path = path.to_owned();
+    let mut blend = None;
+    let mut found: Option<(Vec<u8>, u32, u32, String)> = None;
+    let mut why = "the materials it is made from go on too long".to_owned();
     for _ in 0..=MAX_PARENTS {
-        let (package, second) = open(&path, by_name)?;
-        let export = package
-            .exports
-            .iter()
-            .find(|e| package.class_of(e) == Some(MATERIAL_CLASS))
-            .ok_or_else(|| format!("{path} holds no material made from another"))?;
-        let data = package
-            .data(export, &second)
-            .map_err(|e| format!("{path}: {e}"))?;
-        let material = Material::parse(&package.names, data).map_err(|e| format!("{path}: {e}"))?;
+        let (package, material) = match material_at(&path, by_name) {
+            Ok(read) => read,
+            // With the colour in hand, a parent that cannot be read only
+            // leaves the blend unsaid.
+            Err(_) if found.is_some() => break,
+            Err(e) => return Err(e),
+        };
         let file = |object: i32| package.package_of(object).and_then(|p| file_of(project, p));
-        let set = COLOUR.iter().find_map(|name| {
-            let parameter = material.textures.iter().find(|t| t.name == *name)?;
-            Some((*name, file(parameter.texture)?))
-        });
-        if let Some((name, texture_path)) = set {
-            let header =
-                by_name(&texture_path).ok_or_else(|| format!("{texture_path} was not found"))?;
-            let mut shown = show(&texture_path, &header, by_name)
-                .map_err(|e| format!("{texture_path}: {e}"))?;
-            // The alpha of a colour texture is a mask the shader reads,
-            // not how see-through the surface is.
-            for [_, _, _, alpha] in shown.rgba.as_chunks_mut::<4>().0 {
+        if blend.is_none() {
+            blend = material.blend.as_deref().map(blend_of);
+        }
+        if found.is_none() {
+            let set = COLOUR.iter().find_map(|name| {
+                let parameter = material.textures.iter().find(|t| t.name == *name)?;
+                Some((*name, file(parameter.texture)?))
+            });
+            if let Some((name, texture_path)) = set {
+                let header = by_name(&texture_path)
+                    .ok_or_else(|| format!("{texture_path} was not found"))?;
+                let shown = show(&texture_path, &header, by_name)
+                    .map_err(|e| format!("{texture_path}: {e}"))?;
+                let (width, height) = (shown.mip.width, shown.mip.height);
+                let said = format!("{name}: {texture_path}  {width}x{height}");
+                found = Some((shown.rgba, width, height, said));
+            }
+        }
+        if found.is_some() && blend.is_some() {
+            break;
+        }
+        match file(material.parent) {
+            Some(parent) => path = parent,
+            None => {
+                why = "it and what it is made from set no colour texture".to_owned();
+                break;
+            }
+        }
+    }
+    let (mut rgba, width, height, mut said) = found.ok_or(why)?;
+    let blend = blend.unwrap_or_default();
+    match blend {
+        // The alpha of a solid material's colour texture is a mask the
+        // shader reads, not how see-through the surface is.
+        Blend::Opaque => {
+            for [_, _, _, alpha] in rgba.as_chunks_mut::<4>().0 {
                 *alpha = 255;
             }
-            let (width, height) = (shown.mip.width, shown.mip.height);
-            let said = format!("{name}: {texture_path}  {width}x{height}");
-            let material = MeshMaterial {
-                rgba: Some(shown.rgba),
-                width,
-                height,
-            };
-            return Ok((material, said));
         }
-        path = file(material.parent).ok_or("it and what it is made from set no colour texture")?;
+        Blend::AlphaKey => said.push_str(", cut out by its alpha"),
+        _ => said.push_str(", see-through"),
     }
-    Err("the materials it is made from go on too long".into())
+    let material = MeshMaterial {
+        rgba: Some(rgba),
+        width,
+        height,
+    };
+    Ok(Painted {
+        material,
+        blend,
+        said,
+    })
 }
 
 /// A point in the viewport's axes.  The game's are left-handed and the
@@ -257,6 +319,8 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
 
     let project = project_of(filename);
     let mut materials = Vec::new();
+    // How each material blends, beside it.
+    let mut blends = Vec::new();
     if !mesh.materials.is_empty() {
         text.push_str("\nMaterials:\n");
     }
@@ -270,11 +334,13 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
         if slot.object == 0 {
             text.push_str("    no material is set\n");
             materials.push(unpainted);
+            blends.push(Blend::Opaque);
             continue;
         }
         if at >= MAX_MATERIALS {
             text.push_str("    not looked up\n");
             materials.push(unpainted);
+            blends.push(Blend::Opaque);
             continue;
         }
         let found = package
@@ -289,13 +355,15 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
                 colour(&path, project, by_name)
             });
         match found {
-            Ok((material, said)) => {
-                text.push_str(&format!("    {said}\n"));
-                materials.push(material);
+            Ok(painted) => {
+                text.push_str(&format!("    {}\n", painted.said));
+                materials.push(painted.material);
+                blends.push(painted.blend);
             }
             Err(why) => {
                 text.push_str(&format!("    not painted: {why}\n"));
                 materials.push(unpainted);
+                blends.push(Blend::Opaque);
             }
         }
     }
@@ -316,7 +384,7 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
                 start_index: u32::try_from(s.first_index).ok()?,
                 index_count: u32::try_from(s.triangles.checked_mul(3)?).ok()?,
                 material_id: u32::try_from(s.material).ok()?,
-                blend: Default::default(),
+                blend: blends.get(s.material).copied().unwrap_or_default(),
             })
         })
         .collect();

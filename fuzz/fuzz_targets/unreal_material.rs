@@ -19,6 +19,14 @@ fuzz_target!(|data: &[u8]| {
         "NameProperty",
         "ParameterValue",
         "BaseColor",
+        "BasePropertyOverrides",
+        "MaterialInstanceBasePropertyOverrides",
+        "bOverride_BlendMode",
+        "BoolProperty",
+        "BlendMode",
+        "ByteProperty",
+        "EBlendMode",
+        "BLEND_Translucent",
     ]
     .map(String::from)
     .to_vec();
