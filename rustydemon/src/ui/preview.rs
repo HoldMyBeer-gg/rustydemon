@@ -29,9 +29,13 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     };
 
     // ── File metadata ──────────────────────────────────────────────────────────
+    // The values get what the keys leave, so a long one wraps inside
+    // the pane and does not widen it.
+    let room = (ui.available_width() - META_KEY_WIDTH).max(META_KEY_WIDTH);
     egui::Grid::new("preview_meta")
         .num_columns(2)
         .spacing([4.0, 2.0])
+        .max_col_width(room)
         .show(ui, |ui| {
             let name = sel
                 .result
@@ -728,33 +732,54 @@ pub(crate) fn texture_image(ui: &mut egui::Ui, tex: &egui::TextureHandle) {
     );
 }
 
+/// The least a value is shrunk to, as a share of its size, before it is
+/// wrapped.
+const SMALLEST: f32 = 0.8;
+
+/// The size to draw text at so its one line fits in `room`: `size` when
+/// it fits, smaller in step with how far over it is, and never below
+/// [`SMALLEST`] of `size`.  `width` is how wide it is at `size`.
+fn fitted(width: f32, room: f32, size: f32) -> f32 {
+    // Nothing to measure, or a width or room that is no number, leaves
+    // the size alone.
+    if width.is_nan() || room.is_nan() || width <= 0.0 {
+        return size;
+    }
+    size * (room / width).clamp(SMALLEST, 1.0)
+}
+
+/// Room kept for the keys of the metadata rows, the widest of which is
+/// `Locale:`.
+const META_KEY_WIDTH: f32 = 64.0;
+
 pub(crate) fn meta_row(ui: &mut egui::Ui, label: &str, value: &str) {
     // Frost-variant `.v-meta`: rune-blue bold keys, primary values.
     // Technical fields (FDID, Hash, CKey, Size) render mono; display
     // fields (Name, Type, Locale) stay proportional.
     ui.label(egui::RichText::new(label).strong().color(rd::RUNE_400));
     let is_technical = matches!(label, "FDID:" | "Hash:" | "CKey:" | "Size:");
-    let max_chars = 24;
-    let (display, tip): (String, Option<&str>) = if value.chars().count() > max_chars {
-        // Cut on a character boundary: a byte offset can land inside one.
-        let head: String = value.chars().take(max_chars).collect();
-        (format!("{head}…"), Some(value))
-    } else {
-        (value.to_string(), None)
-    };
-    let mut rt = egui::RichText::new(&display).color(rd::FG_PRIMARY);
+    // The whole value, wrapped where the pane is narrow, as text that
+    // can be selected.  A value cut short would be a picture of text.
+    let mut rt = egui::RichText::new(value).color(rd::FG_PRIMARY);
     if is_technical {
         rt = rt.monospace();
     }
-    match tip {
-        // The screen shows a shortened value; a screen reader gets all of it.
-        Some(full) => {
-            super::a11y::decorated(ui, rt, egui::Role::Label, full).on_hover_text(full);
-        }
-        None => {
-            ui.label(rt);
-        }
-    }
+    // Measured on one line at its full size, then drawn at the size
+    // that fits the line.  A hair of room is held back, since glyphs do
+    // not narrow in exact step with their size.
+    let style = if is_technical {
+        egui::TextStyle::Monospace
+    } else {
+        egui::TextStyle::Body
+    };
+    let size = style.resolve(ui.style()).size;
+    let room = ui.available_width();
+    let width = egui::WidgetText::from(rt.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+        .size()
+        .x;
+    let rt = rt.size(fitted(width, room * 0.98, size));
+    ui.add(egui::Label::new(rt).wrap());
     ui.end_row();
 }
 
@@ -765,6 +790,31 @@ fn format_size(bytes: usize) -> String {
         format!("{:.1} KiB", bytes as f64 / 1024.0)
     } else {
         format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[cfg(test)]
+mod fitted_tests {
+    use super::fitted;
+
+    #[test]
+    fn text_is_shrunk_by_how_far_over_it_is_down_to_a_floor() {
+        assert_eq!(fitted(100.0, 200.0, 14.0), 14.0);
+        assert_eq!(fitted(100.0, 100.0, 14.0), 14.0);
+        assert!((fitted(100.0, 90.0, 14.0) - 12.6).abs() < 1e-4);
+        assert!((fitted(200.0, 100.0, 14.0) - 11.2).abs() < 1e-4);
+        // Nothing to measure, or nonsense, leaves the size alone.
+        for (width, room) in [
+            (0.0, 50.0),
+            (-1.0, 50.0),
+            (f32::NAN, 50.0),
+            (50.0, f32::NAN),
+        ] {
+            assert_eq!(fitted(width, room, 14.0), 14.0, "{width} {room}");
+        }
+        assert!((fitted(50.0, 0.0, 14.0) - 11.2).abs() < 1e-4);
+        assert!((fitted(50.0, -3.0, 14.0) - 11.2).abs() < 1e-4);
+        assert_eq!(fitted(f32::INFINITY, 50.0, 14.0), 14.0 * 0.8);
     }
 }
 

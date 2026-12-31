@@ -187,8 +187,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{named, nodes, unnamed_roles};
-    use egui::accesskit::{Live, Role};
+    use super::testing::{named, nodes, nodes_sized, unnamed_roles};
+    use egui::accesskit::{Live, Node, Role};
 
     fn has(named: &[(Role, String)], role: Role, name: &str) -> bool {
         named.iter().any(|(r, n)| *r == role && n == name)
@@ -219,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn meta_row_publishes_the_whole_value_when_it_is_cut_short_on_screen() {
+    fn meta_row_publishes_a_long_value_whole() {
         let long = "inv_misc_questionmark_with_a_very_long_name.blp";
         let n = named(&nodes(|ui| {
             egui::Grid::new("g").show(ui, |ui| {
@@ -228,6 +228,72 @@ mod tests {
         }));
         assert!(n.iter().any(|(_, name)| name == long), "{n:?}");
         assert!(!n.iter().any(|(_, name)| name.ends_with('…')), "{n:?}");
+    }
+
+    /// A long value is ordinary text like a short one, so it can be
+    /// selected and copied.  Text that can be selected publishes the
+    /// characters it draws, as runs; a painted value has none.  In a
+    /// narrow pane the runs are the wrapped lines, none cut short.
+    #[test]
+    fn meta_row_draws_a_long_value_whole_as_text_to_select() {
+        let long = "SK_ZhiXvBiShou_JvQing_PoSui_Skin_with_a_longer_name.uasset";
+        let width = 260.0;
+        let all = nodes_sized([width, 400.0], |ui| {
+            let room = ui.available_width() - 64.0;
+            egui::Grid::new("g").max_col_width(room).show(ui, |ui| {
+                crate::ui::preview::meta_row(ui, "Name:", long);
+            });
+        });
+        // The nodes come in no order; the lines are read top to bottom.
+        let mut runs: Vec<&Node> = all.iter().filter(|n| n.role() == Role::TextRun).collect();
+        runs.sort_by(|a, b| {
+            let top = |n: &Node| n.bounds().map_or(0.0, |r| r.y0);
+            top(a).total_cmp(&top(b))
+        });
+        let drawn: String = runs
+            .iter()
+            .filter_map(|n| n.value())
+            .filter(|v| !v.starts_with("Name"))
+            .collect();
+        assert_eq!(drawn, long);
+        for run in &runs {
+            let bounds = run.bounds().expect("a place");
+            assert!(bounds.x1 <= f64::from(width), "{bounds:?}");
+        }
+        assert!(runs.len() >= 3, "it wraps: {}", runs.len());
+    }
+
+    /// The lines a value of `len` characters is drawn on, in a pane 260
+    /// points wide.
+    fn value_lines(len: usize) -> Vec<Node> {
+        let value = "a".repeat(len);
+        let all = nodes_sized([260.0, 400.0], |ui| {
+            let room = ui.available_width() - 64.0;
+            egui::Grid::new("g").max_col_width(room).show(ui, |ui| {
+                crate::ui::preview::meta_row(ui, "Name:", &value);
+            });
+        });
+        all.into_iter()
+            .filter(|n| n.role() == Role::TextRun)
+            .filter(|n| n.value().is_some_and(|v| v.starts_with('a')))
+            .collect()
+    }
+
+    /// A value a little too long for its line is drawn smaller to fit
+    /// it, before it is wrapped.
+    #[test]
+    fn meta_row_shrinks_a_value_to_its_line_before_wrapping_it() {
+        let height = |n: &Node| {
+            let b = n.bounds().expect("a place");
+            b.y1 - b.y0
+        };
+        let full = height(&value_lines(3)[0]);
+        let shrunk = (4..80).any(|len| {
+            let lines = value_lines(len);
+            lines.len() == 1 && height(&lines[0]) < full
+        });
+        assert!(shrunk, "no length was drawn smaller on one line");
+        assert!(value_lines(79).len() > 1, "a very long one still wraps");
     }
 
     #[test]
