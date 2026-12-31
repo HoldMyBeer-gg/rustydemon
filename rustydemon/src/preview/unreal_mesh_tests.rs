@@ -151,7 +151,7 @@ fn the_most_detailed_level_is_drawn() {
     assert!(text.contains("1 triangle"), "{text}");
     assert!(text.contains("2 levels of detail"), "{text}");
     let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
-    assert_eq!(labels, ["Export As OBJ"]);
+    assert_eq!(labels, ["Export As OBJ", "Export As glTF (rigged)"]);
 }
 
 #[test]
@@ -223,7 +223,14 @@ fn a_material_is_painted_with_its_colour_texture() {
     assert!(text.contains(TEXTURE), "{text}");
     assert!(text.contains("NPR_ColoEmisMaskTex"), "{text}");
     let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
-    assert_eq!(labels, ["Export As OBJ", "Export As OBJ + MTL"]);
+    assert_eq!(
+        labels,
+        [
+            "Export As OBJ",
+            "Export As OBJ + MTL",
+            "Export As glTF (rigged)"
+        ]
+    );
 }
 
 #[test]
@@ -314,9 +321,122 @@ fn a_mesh_with_no_level_of_detail_is_said() {
     assert!(out.text.unwrap().contains("no level of detail"));
 }
 
+/// The mesh of the fixture, read back.
+fn read_back(lods: &[LodSpec]) -> rustydemon_unreal::SkeletalMesh {
+    let names: Vec<String> = MESH_NAMES.iter().map(|s| s.to_string()).collect();
+    let data = skeletal_mesh(0, &[(-2, 3)], &[(1, -1), (2, 0)], lods);
+    rustydemon_unreal::SkeletalMesh::parse(&names, &data).unwrap()
+}
+
+#[test]
+fn a_rotation_is_mirrored_with_the_axis() {
+    assert_eq!(mirrored([0.1, 0.2, 0.3, 0.9]), [-0.1, 0.2, -0.3, 0.9]);
+    // No zero turns negative.
+    let same = mirrored([0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        same.map(f32::to_bits),
+        [0.0f32, 0.0, 0.0, 1.0].map(f32::to_bits)
+    );
+}
+
+#[test]
+fn the_rig_has_the_bones_and_each_section_as_a_part() {
+    let mesh = read_back(&[triangle()]);
+    let model = rigged(&mesh, vec![("00_Skin".into(), vec![1, 2, 3])]);
+    assert!(model.z_up);
+    assert_eq!(model.bones.len(), 2);
+    assert_eq!(model.bones[0].name, "Root");
+    assert_eq!(model.bones[1].name, "Spine");
+    assert_eq!(model.bones[1].parent, Some(0));
+    // Y runs the other way, as it does for the vertices, and the game's
+    // centimetres are the file's metres.
+    assert_eq!(model.bones[1].translation, [0.01, -0.02, 0.03]);
+    assert_eq!(model.bones[1].rotation, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(model.bones[1].scale, [1.0; 3]);
+    assert_eq!(model.parts.len(), 1);
+    let part = &model.parts[0];
+    assert_eq!(part.material.as_deref(), Some("00_Skin"));
+    assert_eq!(
+        part.positions,
+        [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, -0.02, 0.005]]
+    );
+    assert_eq!(part.uvs, triangle().uvs);
+    assert_eq!(part.indices, [0, 1, 2]);
+    // The one bone of the section's map is bone 1 of the mesh.
+    let whole = [(1u16, 1.0f32), (0, 0.0), (0, 0.0), (0, 0.0)];
+    assert_eq!(part.skin, [whole; 3]);
+    assert_eq!(model.textures.len(), 1);
+}
+
+#[test]
+fn a_part_holds_only_its_own_vertices() {
+    use rustydemon_unreal::mesh::fixture::SectionSpec;
+    let one = triangle();
+    let section = |first_index, first_vertex, bone| SectionSpec {
+        material: 0,
+        first_index,
+        triangles: 1,
+        first_vertex,
+        vertices: 3,
+        bone_map: vec![bone],
+    };
+    let two = LodSpec {
+        sections: vec![section(0, 0, 0), section(3, 3, 1)],
+        indices: vec![0, 1, 2, 5, 4, 3],
+        positions: [one.positions.clone(), vec![[9.0, 9.0, 9.0]; 3]].concat(),
+        normals: [one.normals.clone(), one.normals.clone()].concat(),
+        uvs: [one.uvs.clone(), one.uvs.clone()].concat(),
+        weights: vec![([0, 0, 0, 0], [255, 0, 0, 0]); 6],
+        ..one
+    };
+    let model = rigged(&read_back(&[two]), Vec::new());
+    assert_eq!(model.parts.len(), 2);
+    assert_eq!(model.parts[1].positions, [[0.09, -0.09, 0.09]; 3]);
+    assert_eq!(model.parts[1].indices, [0, 1, 2]);
+    assert_eq!(model.parts[0].skin[0][0], (0, 1.0));
+    assert_eq!(model.parts[1].skin[0][0], (1, 1.0));
+}
+
+#[test]
+fn the_four_heaviest_of_eight_bones_are_kept() {
+    use rustydemon_unreal::mesh::fixture::SectionSpec;
+    let spec = LodSpec {
+        sections: vec![SectionSpec {
+            bone_map: vec![1, 0],
+            ..triangle().sections[0].clone()
+        }],
+        // Places 0 and 1 are in the map; 7 is past its end.
+        weights: vec![([0, 1, 7, 0], [10, 60, 90, 0]); 3],
+        more_weights: Some(vec![([1, 0, 1, 0], [40, 30, 20, 5]); 3]),
+        ..triangle()
+    };
+    let model = rigged(&read_back(&[spec]), Vec::new());
+    let skin = model.parts[0].skin[0];
+    // 60 on place 1 (bone 0), 40 on place 1, 30 on place 0 (bone 1), 20
+    // on place 1; the 90 names no bone and is left out.
+    let weights: Vec<(u16, u8)> = skin
+        .iter()
+        .map(|(b, w)| (*b, (w * 255.0).round() as u8))
+        .collect();
+    assert_eq!(weights, [(0, 60), (0, 40), (1, 30), (0, 20)]);
+}
+
+#[test]
+fn a_mesh_can_be_exported_rigged() {
+    let (header, second) = a_mesh(&[triangle()]);
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
+    assert_eq!(labels, ["Export As OBJ", "Export As glTF (rigged)"]);
+    let glb = (out.extra_exports[1].build)(&header, std::path::Path::new("out")).unwrap();
+    assert!(glb.starts_with(b"glTF"));
+    let text = String::from_utf8_lossy(&glb);
+    assert!(text.contains("Spine"), "the bones are named");
+}
+
 /// Draws the mesh `UNREAL_MESH` names, of the install the folder
-/// `UNREAL_INSTALL` names, and prints what the panel would say.  Does
-/// nothing when they are not set.
+/// `UNREAL_INSTALL` names, and prints what the panel would say.  Writes
+/// it to the files `UNREAL_OBJ` and `UNREAL_GLB` name.  Does nothing
+/// when the first two are not set.
 #[test]
 fn a_real_mesh_is_drawn() {
     let (Some(root), Ok(path)) = (
@@ -339,6 +459,15 @@ fn a_real_mesh_is_drawn() {
         mesh.materials.iter().filter(|m| m.rgba.is_some()).count(),
         mesh.materials.len()
     );
+    if let Ok(to) = std::env::var("UNREAL_GLB") {
+        let export = out
+            .extra_exports
+            .iter()
+            .find(|e| e.label == "Export As glTF (rigged)")
+            .unwrap();
+        let glb = (export.build)(&header, std::path::Path::new(&to)).unwrap();
+        std::fs::write(&to, glb).unwrap();
+    }
     if let Ok(to) = std::env::var("UNREAL_OBJ") {
         let obj = super::encode_obj_with_materials(&mesh, std::path::Path::new(&to)).unwrap();
         std::fs::write(&to, obj).unwrap();
