@@ -1,0 +1,22 @@
+[package]
+name         = "rustydemon-unreal"
+description  = "Rust library for reading the pak archives and cooked assets of Unreal Engine 4 games"
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+license-file.workspace = true
+repository.workspace = true
+readme               = "README.md"
+keywords             = ["unreal", "pak", "archive", "uasset", "gamedev"]
+categories           = ["parser-implementations", "game-development"]
+
+[dependencies]
+aes = "0.9"
+flate2 = "1"
+hex-literal = "0.4"
+rustydemon-oodle = { version = "0.11.0", path = "../rustydemon-oodle" }
+thiserror = "2"
+
+[features]
+# Builds made-up paks for tests in other crates.
+fixture = []
