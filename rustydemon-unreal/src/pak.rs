@@ -126,6 +126,12 @@ impl<R: Read + Seek> Pak<R> {
         &self.files
     }
 
+    /// Take the list of files out, leaving the pak with none.  Reading a
+    /// file by its entry still works.
+    pub(crate) fn take_files(&mut self) -> Vec<File> {
+        std::mem::take(&mut self.files)
+    }
+
     /// Read a file's bytes, decrypted and unpacked.
     ///
     /// Files compressed with Oodle Kraken or zlib are unpacked.  Any other

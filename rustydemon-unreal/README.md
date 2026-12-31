@@ -36,6 +36,10 @@ it holds, each with its class and where its bytes sit in the `.uexp` half.
 its pixel format by name, and where each mip's bytes are. The bytes are
 left as they are stored, block compressed or not, for the caller to decode.
 
+`Install` opens every pak under a game's folder as one, so a file is asked
+for by its path alone. Where a patch holds a newer copy of a file, the
+patch's copy is the one read.
+
 The `unpak` example lists a pak or writes one file out of it:
 
 ```text
