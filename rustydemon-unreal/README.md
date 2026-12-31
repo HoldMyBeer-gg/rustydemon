@@ -28,6 +28,10 @@ if let Some(entry) = first {
 # Ok::<(), rustydemon_unreal::PakError>(())
 ```
 
+`Package` reads the header file of a cooked asset, the `.uasset` half:
+its names, the objects it brings in from other packages, and the objects
+it holds, each with its class and where its bytes sit in the `.uexp` half.
+
 The `unpak` example lists a pak or writes one file out of it:
 
 ```text
