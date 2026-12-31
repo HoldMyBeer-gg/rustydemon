@@ -81,6 +81,9 @@ pub struct Animation {
     pub frames: usize,
     pub seconds: f32,
     pub tracks: Vec<Track>,
+    /// The skeleton whose bones the tracks number, as an object of the
+    /// package; 0 when the animation does not say.
+    pub skeleton: i32,
 }
 
 fn bad(what: impl Into<String>) -> PakError {
@@ -101,6 +104,7 @@ impl Animation {
     pub fn parse(names: &[String], data: &[u8]) -> Result<Animation, PakError> {
         let r = &mut Bytes::new(data);
         let mut seconds = 0.0;
+        let mut skeleton = 0;
         for property in properties::read(names, r)? {
             if property.name == "SequenceLength" && property.kind == "FloatProperty" {
                 let bytes: [u8; 4] = property
@@ -108,6 +112,13 @@ impl Animation {
                     .try_into()
                     .map_err(|_| bad("a length of the wrong size"))?;
                 seconds = f32::from_le_bytes(bytes);
+            }
+            if property.name == "Skeleton" && property.kind == "ObjectProperty" {
+                let bytes: [u8; 4] = property
+                    .value
+                    .try_into()
+                    .map_err(|_| bad("a skeleton of the wrong size"))?;
+                skeleton = i32::from_le_bytes(bytes);
             }
         }
         if r.i32()? != 0 {
@@ -198,6 +209,7 @@ impl Animation {
             frames,
             seconds,
             tracks,
+            skeleton,
         })
     }
 }
@@ -338,7 +350,13 @@ pub mod fixture {
     use crate::properties::fixture::{name, property};
 
     /// The names an animation's data refers to.
-    pub const NAMES: [&str; 3] = ["None", "SequenceLength", "FloatProperty"];
+    pub const NAMES: [&str; 5] = [
+        "None",
+        "SequenceLength",
+        "FloatProperty",
+        "Skeleton",
+        "ObjectProperty",
+    ];
 
     /// The u32 a run of keys starts with.
     pub fn header(format: u32, flags: u32, keys: u32) -> Vec<u8> {
@@ -423,6 +441,11 @@ pub mod fixture {
     /// An animation's data.  Every run of keys starts at an offset that
     /// divides by four.
     pub fn animation(spec: &Spec) -> Vec<u8> {
+        animation_of(spec, None)
+    }
+
+    /// The same, naming its skeleton as an object of the package.
+    pub fn animation_of(spec: &Spec, skeleton: Option<i32>) -> Vec<u8> {
         let mut keys: Vec<u8> = Vec::new();
         let mut offsets: Vec<i32> = Vec::new();
         for (_, translation, rotation) in spec.tracks {
@@ -445,6 +468,9 @@ pub mod fixture {
         stream.extend(&keys);
 
         let mut out = property(1, 2, &[], &spec.seconds.to_le_bytes());
+        if let Some(object) = skeleton {
+            out.extend(property(3, 4, &[], &object.to_le_bytes()));
+        }
         out.extend(name(0));
         out.extend(0i32.to_le_bytes());
         out.extend([0xAB; 16]);
@@ -483,6 +509,25 @@ mod tests {
 
     fn names() -> Vec<String> {
         NAMES.map(String::from).to_vec()
+    }
+
+    #[test]
+    fn says_which_skeleton_its_tracks_number() {
+        let spec = Spec {
+            frames: 1,
+            seconds: 1.0,
+            packing: 2,
+            tracks: &[],
+        };
+        let said = Animation::parse(&names(), &animation_of(&spec, Some(-3))).unwrap();
+        assert_eq!(said.skeleton, -3);
+        let unsaid = Animation::parse(&names(), &animation(&spec)).unwrap();
+        assert_eq!(unsaid.skeleton, 0);
+        // Cut short anywhere, it is refused.
+        let data = animation_of(&spec, Some(-3));
+        for len in 0..40 {
+            assert!(Animation::parse(&names(), &data[..len]).is_err(), "{len}");
+        }
     }
 
     fn read(frames: i32, tracks: &[TrackSpec]) -> Result<Animation, PakError> {
