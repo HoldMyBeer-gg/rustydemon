@@ -399,3 +399,10 @@ path = "fuzz_targets/unreal_package.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "unreal_texture"
+path = "fuzz_targets/unreal_texture.rs"
+test = false
+doc = false
+bench = false

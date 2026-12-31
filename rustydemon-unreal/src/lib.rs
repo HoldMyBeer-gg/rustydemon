@@ -6,6 +6,8 @@
 //!
 //! The files inside are mostly cooked packages, in two halves.
 //! [`Package`] reads the header half: see [`package`].
+//! An object's data opens with [`properties`], and [`Texture`] reads
+//! the data of a 2D texture.
 //!
 //! ## Footer
 //!
@@ -37,12 +39,16 @@ pub mod index;
 pub(crate) mod key;
 pub mod package;
 pub mod pak;
+pub mod properties;
+pub mod texture;
 
 pub use footer::{Dialect, Footer};
 pub use index::{Entry, File, IndexHeader, Region};
 pub use key::Key;
 pub use package::{Export, Import, Package};
 pub use pak::Pak;
+pub use properties::Property;
+pub use texture::{Mip, Place, Texture};
 
 /// What can go wrong reading a pak.
 #[derive(Debug, thiserror::Error)]

@@ -216,7 +216,7 @@ fn table(
 }
 
 /// A name, read as its place in the list and its number.
-fn name(names: &[String], r: &mut Bytes) -> Result<String, PakError> {
+pub(crate) fn name(names: &[String], r: &mut Bytes) -> Result<String, PakError> {
     let (at, number) = (r.i32()?, r.i32()?);
     let base = usize::try_from(at)
         .ok()
