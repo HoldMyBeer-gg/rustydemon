@@ -669,6 +669,13 @@ impl CascHandler {
         self.root.count()
     }
 
+    /// Every language any file of the archive is in, taken together.
+    ///
+    /// Walks the whole root manifest, so keep the answer.
+    pub fn locales(&self) -> LocaleFlags {
+        self.root.locales()
+    }
+
     /// Look up the filename for a hash, if known.
     pub fn filename_for_hash(&self, hash: u64) -> Option<String> {
         self.filenames.get(&hash).cloned()

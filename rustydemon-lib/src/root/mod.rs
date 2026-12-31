@@ -8,6 +8,8 @@ pub mod d4;
 pub mod d4_texture;
 pub mod frostbite;
 pub mod install;
+#[cfg(test)]
+mod locales_tests;
 pub mod mndx;
 pub mod mpk;
 pub mod myp;
@@ -55,6 +57,15 @@ pub trait RootHandler: Send + Sync {
     /// This powers the regedit-style global search: every file known to the
     /// manifest is exposed regardless of which folder the UI is looking at.
     fn all_entries(&self) -> Box<dyn Iterator<Item = (u64, &RootEntry)> + '_>;
+
+    /// Every language any file of the manifest is in, taken together.
+    ///
+    /// Walks every entry, so a caller that asks often should keep the
+    /// answer.
+    fn locales(&self) -> LocaleFlags {
+        self.all_entries()
+            .fold(LocaleFlags::NONE, |all, (_, entry)| all.union(entry.locale))
+    }
 
     /// Translate a numeric FileDataId to the Jenkins96 hash stored here.
     ///

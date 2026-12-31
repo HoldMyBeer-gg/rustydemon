@@ -27,6 +27,11 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
     let Some(sel) = &app.selected else {
         return;
     };
+    // The manifest is walked once for each archive opened.
+    let install_locales = match &app.handler {
+        Some(handler) => *app.locales.get_or_init(|| handler.locales()),
+        None => rustydemon_lib::LocaleFlags::ALL,
+    };
 
     // ── File metadata ──────────────────────────────────────────────────────────
     // The values get what the keys leave, so a long one wraps inside
@@ -55,7 +60,7 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
 
             meta_row(ui, "Hash:", &format!("{:016X}", sel.result.hash));
             meta_row(ui, "CKey:", &sel.result.ckey.to_hex()[..16]);
-            if let Some(locales) = locales_said(sel.result.locale) {
+            if let Some(locales) = locales_said(sel.result.locale, install_locales) {
                 meta_row(ui, "Locale:", &locales);
             }
 
@@ -758,20 +763,31 @@ const LOCALES: [&str; 13] = [
 ];
 
 /// What the panel says of a file's locales: the languages it is in,
-/// when it is in only some of them.  A file in every language, or in
-/// none this knows, gets no line: there is nothing to tell.
-fn locales_said(locale: rustydemon_lib::LocaleFlags) -> Option<String> {
-    let known = LOCALES
-        .iter()
-        .filter_map(|code| Some((*code, rustydemon_lib::LocaleFlags::from_code(code)?)));
-    let held: Vec<&str> = known
-        .filter(|(_, flag)| locale.contains(*flag))
-        .map(|(code, _)| code)
-        .collect();
-    if held.is_empty() || held.len() == LOCALES.len() {
+/// when it is in only some of those its install has.  A file in every
+/// language of its install, or in none this knows, gets no line: there
+/// is nothing to tell.
+fn locales_said(
+    locale: rustydemon_lib::LocaleFlags,
+    install: rustydemon_lib::LocaleFlags,
+) -> Option<String> {
+    let known = || {
+        LOCALES
+            .iter()
+            .filter_map(|code| Some((*code, rustydemon_lib::LocaleFlags::from_code(code)?)))
+    };
+    // Only the flags that name a language count on either side.
+    let languages = known().fold(rustydemon_lib::LocaleFlags::NONE, |all, (_, flag)| {
+        all.union(flag)
+    });
+    let held = locale.intersection(languages);
+    if held.is_empty() || held == install.intersection(languages) {
         return None;
     }
-    Some(held.join(", "))
+    let codes: Vec<&str> = known()
+        .filter(|(_, flag)| held.contains(*flag))
+        .map(|(code, _)| code)
+        .collect();
+    Some(codes.join(", "))
 }
 
 /// Room kept for the keys of the metadata rows, the widest of which is
@@ -826,33 +842,59 @@ mod locale_tests {
 
     #[test]
     fn a_file_in_every_language_says_nothing_of_them() {
-        assert_eq!(locales_said(L::ALL), None);
-        assert_eq!(locales_said(L::ALL_WOW), None);
-        assert_eq!(locales_said(L::ALL_WOW | L::UNK1 | L::UNK8), None);
+        assert_eq!(locales_said(L::ALL, L::ALL), None);
+        assert_eq!(locales_said(L::ALL_WOW, L::ALL_WOW), None);
+        assert_eq!(locales_said(L::ALL_WOW | L::UNK1, L::ALL), None);
+    }
+
+    #[test]
+    fn a_file_in_every_language_of_its_install_says_nothing_of_them() {
+        // An install without Italian: a file in the other twelve is in
+        // all there are.
+        let install = L::ALL_WOW.difference(L::IT_IT);
+        assert_eq!(locales_said(install, install), None);
+        assert_eq!(locales_said(install | L::UNK8, install | L::UNK1), None);
+        let two = L::EN_US | L::DE_DE;
+        assert_eq!(locales_said(two, two), None);
+        assert_eq!(locales_said(L::DE_DE, two).as_deref(), Some("deDE"));
     }
 
     #[test]
     fn a_file_in_some_languages_names_them() {
-        assert_eq!(locales_said(L::DE_DE).as_deref(), Some("deDE"));
+        assert_eq!(locales_said(L::DE_DE, L::ALL).as_deref(), Some("deDE"));
         assert_eq!(
-            locales_said(L::EN_GB | L::EN_US | L::KO_KR).as_deref(),
+            locales_said(L::EN_GB | L::EN_US | L::KO_KR, L::ALL_WOW).as_deref(),
             Some("enUS, enGB, koKR")
         );
         // Flags that are no language are not named.
         assert_eq!(
-            locales_said(L::FR_FR | L::UNK1 | L::EN_CN).as_deref(),
+            locales_said(L::FR_FR | L::UNK1 | L::EN_CN, L::ALL).as_deref(),
             Some("frFR")
         );
         // All but one is still only some.
         let most = L::ALL_WOW.difference(L::PT_PT);
-        assert_eq!(locales_said(most).map(|s| s.matches(',').count()), Some(11));
+        assert_eq!(
+            locales_said(most, L::ALL_WOW).map(|s| s.matches(',').count()),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn a_file_in_a_language_its_install_is_not_said_to_have_still_names_it() {
+        // The install's languages are only a hint: a file is never said
+        // to be in fewer languages than its own flags give.
+        assert_eq!(locales_said(L::DE_DE, L::EN_US).as_deref(), Some("deDE"));
+        assert_eq!(locales_said(L::DE_DE, L::NONE).as_deref(), Some("deDE"));
     }
 
     #[test]
     fn a_file_in_no_language_this_knows_says_nothing() {
-        assert_eq!(locales_said(L::NONE), None);
-        assert_eq!(locales_said(L::UNK1 | L::UNK8), None);
-        assert_eq!(locales_said(L::from_bits_retain(0x8000_0000)), None);
+        assert_eq!(locales_said(L::NONE, L::ALL), None);
+        assert_eq!(locales_said(L::UNK1 | L::UNK8, L::ALL_WOW), None);
+        assert_eq!(
+            locales_said(L::from_bits_retain(0x8000_0000), L::NONE),
+            None
+        );
     }
 
     #[test]
