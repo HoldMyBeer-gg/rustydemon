@@ -1081,8 +1081,9 @@ impl egui_wgpu::CallbackTrait for MeshCallback {
             );
             c.camera.distance_mul =
                 (c.camera.distance_mul * (1.0 - self.zoom_delta)).clamp(0.2, 10.0);
-            c.camera.pan[0] += self.pan_x_delta;
-            c.camera.pan[1] += self.pan_y_delta;
+            let radius =
+                framing_extent(self.mesh.bbox_min, self.mesh.bbox_max) * c.camera.distance_mul;
+            c.camera.pan = panned(c.camera.pan, [self.pan_x_delta, self.pan_y_delta], radius);
         }
 
         // ── 2. (Re)create offscreen targets if the rect size changed ──────────
@@ -1326,8 +1327,8 @@ fn gesture(drag: Vec2, shift: bool, ctrl: bool, scroll: f32) -> Gesture {
             ..Default::default()
         }
     } else if shift {
-        // Pan speed scaled to the viewport so it feels consistent across
-        // model sizes: about one world unit per full-width drag.
+        // In shares of the camera's distance, so a drag moves a model
+        // of any size about as far across the view.
         Gesture {
             pan_x: drag.x * 0.005,
             pan_y: -drag.y * 0.005,
@@ -1468,7 +1469,7 @@ mod window_tests {
 
 #[cfg(test)]
 mod gesture_tests {
-    use super::{gesture, Gesture};
+    use super::{gesture, panned, Gesture};
     use egui::vec2;
 
     #[test]
@@ -1482,6 +1483,21 @@ mod gesture_tests {
                 ..Default::default()
             }
         );
+    }
+
+    /// The same drag moves a model of any size as far across the view.
+    #[test]
+    fn a_pan_goes_as_far_as_the_camera_is_from_the_model() {
+        let drag = [0.5, -0.25];
+        assert_eq!(panned([0.0, 0.0], drag, 1.0), [0.5, -0.25]);
+        assert_eq!(panned([1.0, 2.0], drag, 200.0), [101.0, -48.0]);
+        // Zoomed in to half the distance, it goes half as far.
+        assert_eq!(panned([0.0, 0.0], drag, 100.0), [50.0, -25.0]);
+        // No step is taken that is not a number.
+        for radius in [f32::NAN, f32::INFINITY] {
+            assert_eq!(panned([1.0, 2.0], drag, radius), [1.0, 2.0], "{radius}");
+        }
+        assert_eq!(panned([1.0, 2.0], [f32::NAN, 0.0], 3.0), [1.0, 2.0]);
     }
 
     #[test]
@@ -1556,6 +1572,19 @@ mod tests {
         assert_eq!(alpha_mode(Blend::AlphaKey), 1.0);
         assert_eq!(alpha_mode(Blend::Alpha), 2.0);
         assert_eq!(alpha_mode(Blend::AddAlpha), 2.0);
+    }
+}
+
+/// Where a pan of `delta` leaves the view's centre, from `pan`.  A drag
+/// moves the model as far across the screen whatever its size and
+/// however far the camera is: `delta` is in shares of `radius`, the
+/// camera's distance.  A step that is not a number is left out.
+fn panned(pan: [f32; 2], delta: [f32; 2], radius: f32) -> [f32; 2] {
+    let next = [pan[0] + delta[0] * radius, pan[1] + delta[1] * radius];
+    if next.iter().all(|v| v.is_finite()) {
+        next
+    } else {
+        pan
     }
 }
 
