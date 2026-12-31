@@ -168,6 +168,36 @@ fn a_material_that_cannot_be_found_is_said_and_left_unpainted() {
 }
 
 #[test]
+fn an_empty_slot_is_said_to_be_empty() {
+    let imports = [(7, 6, 0, 4), (5, 9, -3, 10), (7, 12, 0, 11)];
+    let data = skeletal_mesh(0, &[(-2, 3), (0, 2)], &[(1, -1), (2, 0)], &[triangle()]);
+    let (header, second) = halves(MESH_NAMES, &imports, 8, &data);
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    let text = out.text.unwrap();
+    assert!(text.contains("  Spine\n    no material is set\n"), "{text}");
+    let mesh = out.mesh3d.expect("a mesh");
+    assert_eq!(mesh.materials.len(), 2);
+    assert!(mesh.materials[1].rgba.is_none());
+}
+
+#[test]
+fn a_material_kept_outside_the_games_art_is_said() {
+    let mut names = MESH_NAMES.to_vec();
+    names[11] = "/SomePlugin/MI_Skin";
+    let imports = [(7, 6, 0, 4), (5, 9, -3, 10), (7, 12, 0, 11)];
+    let data = skeletal_mesh(0, &[(-2, 3)], &[(1, -1), (2, 0)], &[triangle()]);
+    let (header, second) = halves(&names, &imports, 8, &data);
+    let out = build(PATH, &header, &[(SECOND, &second)]);
+    let text = out.text.unwrap();
+    assert!(
+        text.contains(
+            "not painted: it is in /SomePlugin/MI_Skin, which is not with the game's art"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_material_is_painted_with_its_colour_texture() {
     let (header, second) = a_mesh(&[triangle()]);
     let (material, material_2) = a_material(None, &[("Mask", 0), ("NPR_ColoEmisMaskTex", -2)]);
@@ -312,5 +342,66 @@ fn a_real_mesh_is_drawn() {
     if let Ok(to) = std::env::var("UNREAL_OBJ") {
         let obj = super::encode_obj_with_materials(&mesh, std::path::Path::new(&to)).unwrap();
         std::fs::write(&to, obj).unwrap();
+    }
+}
+
+/// Tallies how the materials of the meshes of the install the folder
+/// `UNREAL_INSTALL` names come out: one mesh in every `UNREAL_MESH_STEP`
+/// (default 20) whose path holds `UNREAL_MESH_UNDER`.  Does nothing when
+/// the folder is not set.
+#[test]
+fn real_meshes_are_painted() {
+    use std::collections::BTreeMap;
+    let Some(root) = std::env::var_os("UNREAL_INSTALL") else {
+        return;
+    };
+    let under = std::env::var("UNREAL_MESH_UNDER").unwrap_or_default();
+    let step = std::env::var("UNREAL_MESH_STEP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+    let install = rustydemon_unreal::Install::open(std::path::Path::new(&root)).unwrap();
+    let by_name = |p: &str| install.read_path(p).and_then(Result::ok);
+    let files = install.files();
+    let candidates = files.iter().filter(|f| {
+        let name = f.file.path.rsplit('/').next().unwrap_or("");
+        name.starts_with("SK_") && name.ends_with(".uasset") && f.file.path.contains(&under)
+    });
+    let (mut meshes, mut whole, mut painted, mut slots) = (0, 0, 0, 0);
+    let mut why: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for f in candidates.step_by(step) {
+        let Some(header) = by_name(&f.file.path) else {
+            continue;
+        };
+        if !UnrealMeshPreview.can_preview(&f.file.path, &header) {
+            continue;
+        }
+        let out = build_with(&f.file.path, &header, &by_name);
+        let Some(mesh) = out.mesh3d else {
+            continue;
+        };
+        meshes += 1;
+        let done = mesh.materials.iter().filter(|m| m.rgba.is_some()).count();
+        painted += done;
+        slots += mesh.materials.len();
+        whole += usize::from(done == mesh.materials.len());
+        for line in out.text.unwrap_or_default().lines() {
+            if let Some(reason) = line.trim().strip_prefix("not painted: ") {
+                // The reason without the file it names.
+                let kind = reason.rsplit(": ").next().unwrap_or(reason);
+                let kind = match kind.split_once(".uasset ") {
+                    Some((_, rest)) => rest,
+                    None => kind,
+                };
+                let slot = why
+                    .entry(kind.to_owned())
+                    .or_insert((0, f.file.path.clone()));
+                slot.0 += 1;
+            }
+        }
+    }
+    println!("{meshes} meshes, {whole} wholly painted; {painted} of {slots} materials painted");
+    for (reason, (n, first)) in &why {
+        println!("{n:6}  {reason}  (first: {first})");
     }
 }

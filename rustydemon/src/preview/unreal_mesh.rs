@@ -153,6 +153,11 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
             height: 0,
         };
         text.push_str(&format!("  {}\n", slot.slot));
+        if slot.object == 0 {
+            text.push_str("    no material is set\n");
+            materials.push(unpainted);
+            continue;
+        }
         if at >= MAX_MATERIALS {
             text.push_str("    not looked up\n");
             materials.push(unpainted);
@@ -160,8 +165,11 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
         }
         let found = package
             .package_of(slot.object)
-            .and_then(|p| file_of(project, p))
             .ok_or_else(|| "the mesh does not say where it is".to_owned())
+            .and_then(|p| {
+                file_of(project, p)
+                    .ok_or_else(|| format!("it is in {p}, which is not with the game's art"))
+            })
             .and_then(|path| {
                 text.push_str(&format!("    {path}\n"));
                 colour(&path, project, by_name)
