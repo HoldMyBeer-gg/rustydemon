@@ -55,7 +55,9 @@ fn draw_preview_body(ui: &mut egui::Ui, app: &mut CascExplorerApp) {
 
             meta_row(ui, "Hash:", &format!("{:016X}", sel.result.hash));
             meta_row(ui, "CKey:", &sel.result.ckey.to_hex()[..16]);
-            meta_row(ui, "Locale:", &format!("{:?}", sel.result.locale));
+            if let Some(locales) = locales_said(sel.result.locale) {
+                meta_row(ui, "Locale:", &locales);
+            }
 
             if let Some(data) = &sel.data {
                 meta_row(ui, "Size:", &format_size(data.len()));
@@ -748,6 +750,30 @@ fn fitted(width: f32, room: f32, size: f32) -> f32 {
     size * (room / width).clamp(SMALLEST, 1.0)
 }
 
+/// The language codes a file's locales are written with, as Blizzard
+/// writes them.
+const LOCALES: [&str; 13] = [
+    "enUS", "enGB", "deDE", "frFR", "esES", "esMX", "itIT", "ptBR", "ptPT", "ruRU", "koKR", "zhCN",
+    "zhTW",
+];
+
+/// What the panel says of a file's locales: the languages it is in,
+/// when it is in only some of them.  A file in every language, or in
+/// none this knows, gets no line: there is nothing to tell.
+fn locales_said(locale: rustydemon_lib::LocaleFlags) -> Option<String> {
+    let known = LOCALES
+        .iter()
+        .filter_map(|code| Some((*code, rustydemon_lib::LocaleFlags::from_code(code)?)));
+    let held: Vec<&str> = known
+        .filter(|(_, flag)| locale.contains(*flag))
+        .map(|(code, _)| code)
+        .collect();
+    if held.is_empty() || held.len() == LOCALES.len() {
+        return None;
+    }
+    Some(held.join(", "))
+}
+
 /// Room kept for the keys of the metadata rows, the widest of which is
 /// `Locale:`.
 const META_KEY_WIDTH: f32 = 64.0;
@@ -790,6 +816,50 @@ fn format_size(bytes: usize) -> String {
         format!("{:.1} KiB", bytes as f64 / 1024.0)
     } else {
         format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::locales_said;
+    use rustydemon_lib::LocaleFlags as L;
+
+    #[test]
+    fn a_file_in_every_language_says_nothing_of_them() {
+        assert_eq!(locales_said(L::ALL), None);
+        assert_eq!(locales_said(L::ALL_WOW), None);
+        assert_eq!(locales_said(L::ALL_WOW | L::UNK1 | L::UNK8), None);
+    }
+
+    #[test]
+    fn a_file_in_some_languages_names_them() {
+        assert_eq!(locales_said(L::DE_DE).as_deref(), Some("deDE"));
+        assert_eq!(
+            locales_said(L::EN_GB | L::EN_US | L::KO_KR).as_deref(),
+            Some("enUS, enGB, koKR")
+        );
+        // Flags that are no language are not named.
+        assert_eq!(
+            locales_said(L::FR_FR | L::UNK1 | L::EN_CN).as_deref(),
+            Some("frFR")
+        );
+        // All but one is still only some.
+        let most = L::ALL_WOW.difference(L::PT_PT);
+        assert_eq!(locales_said(most).map(|s| s.matches(',').count()), Some(11));
+    }
+
+    #[test]
+    fn a_file_in_no_language_this_knows_says_nothing() {
+        assert_eq!(locales_said(L::NONE), None);
+        assert_eq!(locales_said(L::UNK1 | L::UNK8), None);
+        assert_eq!(locales_said(L::from_bits_retain(0x8000_0000)), None);
+    }
+
+    #[test]
+    fn every_code_is_one_the_library_knows() {
+        for code in super::LOCALES {
+            assert!(L::from_code(code).is_some(), "{code}");
+        }
     }
 }
 
