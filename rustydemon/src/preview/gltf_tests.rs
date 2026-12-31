@@ -41,6 +41,89 @@ fn triangle(material: Option<&str>, skin: bool) -> Part {
             vec![]
         },
         indices: vec![0, 1, 2],
+        blend: Default::default(),
+    }
+}
+
+/// [`triangle`], laid over what is behind it as `blend` says.
+fn blended(material: &str, blend: super::Blend) -> Part {
+    Part {
+        blend,
+        ..triangle(Some(material), false)
+    }
+}
+
+/// The model's materials, as the text between the brackets.
+fn materials(j: &str) -> &str {
+    let from = j.find("\"materials\":[").expect("materials") + 13;
+    let len = j[from..].find(']').expect("an end");
+    &j[from..from + len]
+}
+
+#[test]
+fn a_see_through_part_says_so_in_its_material() {
+    use super::Blend;
+    let written = |blend| {
+        let m = Model {
+            parts: vec![blended("lash", blend)],
+            textures: vec![("lash".into(), vec![0x89, b'P', b'N', b'G'])],
+            ..Default::default()
+        };
+        json(&to_glb(&m))
+    };
+    for blend in [Blend::Alpha, Blend::AddAlpha] {
+        let j = written(blend);
+        assert!(
+            materials(&j).contains("\"alphaMode\":\"BLEND\""),
+            "{blend:?} {j}"
+        );
+        assert_eq!(materials(&j).matches("\"name\"").count(), 1, "{j}");
+        assert!(j.contains("\"material\":0"), "{j}");
+    }
+    let j = written(Blend::AlphaKey);
+    assert!(
+        materials(&j).contains("\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5"),
+        "{j}"
+    );
+    // glTF has no word for adding to or multiplying what is behind.
+    for blend in [Blend::Opaque, Blend::Add, Blend::Mod, Blend::Mod2x] {
+        assert!(!written(blend).contains("alphaMode"), "{blend:?}");
+    }
+}
+
+#[test]
+fn a_texture_drawn_two_ways_gets_a_material_for_each() {
+    use super::Blend;
+    let m = Model {
+        parts: vec![
+            blended("skin", Blend::Opaque),
+            blended("skin", Blend::Alpha),
+            blended("hair", Blend::AlphaKey),
+            blended("skin", Blend::Alpha),
+        ],
+        textures: vec![
+            ("skin".into(), vec![0x89, b'P', b'N', b'G']),
+            ("hair".into(), vec![0x89, b'P', b'N', b'G', 1]),
+            ("unused".into(), vec![0x89, b'P', b'N', b'G', 2]),
+        ],
+        ..Default::default()
+    };
+    let j = json(&to_glb(&m));
+    let all = materials(&j);
+    assert_eq!(all.matches("\"name\"").count(), 4, "{all}");
+    let at = |name: &str| {
+        all.find(&format!("\"name\":\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} in {all}"))
+    };
+    // In the order of the textures, the solid one of each first.  A
+    // texture drawn one way keeps its plain name.
+    assert!(at("skin") < at("skin_blend") && at("skin_blend") < at("hair"));
+    assert!(at("hair") < at("unused"));
+    assert!(!all.contains("hair_mask"), "{all}");
+    assert_eq!(all.matches("alphaMode").count(), 2, "{all}");
+    for (material, parts) in [(0, 1), (1, 2), (2, 1), (3, 0)] {
+        let said = format!("\"material\":{material}}}");
+        assert_eq!(j.matches(&said).count(), parts, "{said} {j}");
     }
 }
 

@@ -1035,6 +1035,7 @@ pub fn to_gltf(model: &Model, filename: &str) -> gltf::Model {
                 uvs,
                 skin,
                 indices,
+                blend: Default::default(),
             }
         })
         .collect();

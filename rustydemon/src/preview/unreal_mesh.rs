@@ -206,8 +206,13 @@ fn influences(weights: &Weights, bone_map: &[u16]) -> [(u16, f32); 4] {
 
 /// The mesh for the glTF writer: its skeleton, and each section of its
 /// most detailed level as a part.  `textures` are PNGs named as
-/// [`material_name`] names the materials.
-pub fn rigged(mesh: &SkeletalMesh, textures: Vec<(String, Vec<u8>)>) -> gltf::Model {
+/// [`material_name`] names the materials.  `blends` says how each
+/// material is laid over what is behind it, by its place in the mesh.
+pub fn rigged(
+    mesh: &SkeletalMesh,
+    textures: Vec<(String, Vec<u8>)>,
+    blends: &[Blend],
+) -> gltf::Model {
     let bones = mesh
         .bones
         .iter()
@@ -239,6 +244,7 @@ pub fn rigged(mesh: &SkeletalMesh, textures: Vec<(String, Vec<u8>)>) -> gltf::Mo
         let mut part = gltf::Part {
             name: format!("part_{n}"),
             material: slot.map(|m| material_name(section.material, &m.slot)),
+            blend: blends.get(section.material).copied().unwrap_or_default(),
             ..Default::default()
         };
         // A part carries only the vertices its triangles use, numbered
@@ -428,7 +434,7 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
                     textures.push((material_name(at, slot), png));
                 }
             }
-            Ok(gltf::to_glb(&rigged(&mesh, textures)))
+            Ok(gltf::to_glb(&rigged(&mesh, textures, &blends)))
         }),
     });
     out.mesh3d = Some(cpu);

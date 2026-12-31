@@ -17,6 +17,23 @@ fn m2() -> M2Lite {
 }
 
 #[test]
+fn a_part_blends_as_its_batch_does() {
+    use super::Blend;
+    let see_through = MeshBatch {
+        blend: Blend::Alpha,
+        ..batch(0, 3, 0)
+    };
+    let m = model(
+        &m2(),
+        &[0, 1, 0, 0, 1, 0],
+        &[see_through, batch(3, 3, 0)],
+        Vec::new(),
+    );
+    let blends: Vec<Blend> = m.parts.iter().map(|p| p.blend).collect();
+    assert_eq!(blends, [Blend::Alpha, Blend::Opaque]);
+}
+
+#[test]
 fn bones_hang_from_their_parents_by_pivot() {
     let m = model(&m2(), &[0, 1, 0], &[batch(0, 3, 0)], Vec::new());
     let identity = [0.0, 0.0, 0.0, 1.0];

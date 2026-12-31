@@ -248,11 +248,16 @@ fn blended(
     own: Option<(&str, bool)>,
     parents: Option<(&str, bool)>,
 ) -> std::sync::Arc<super::Mesh3dCpu> {
+    blended_out(own, parents).mesh3d.expect("a mesh")
+}
+
+/// All that is shown for that mesh.
+fn blended_out(own: Option<(&str, bool)>, parents: Option<(&str, bool)>) -> super::PreviewOutput {
     let (header, second) = a_mesh(&[triangle()]);
     let (material, material_2) = a_material_blending(Some(-4), &[("BaseColor", -2)], own);
     let (parent, parent_2) = a_material_blending(None, &[], parents);
     let (texture, texture_2) = a_texture();
-    let out = build(
+    build(
         PATH,
         &header,
         &[
@@ -264,8 +269,7 @@ fn blended(
             (TEXTURE, &texture),
             (TEXTURE_2, &texture_2),
         ],
-    );
-    out.mesh3d.expect("a mesh")
+    )
 }
 
 #[test]
@@ -291,6 +295,23 @@ fn a_see_through_material_keeps_its_alpha() {
         assert_eq!(mesh.batches[0].blend, Blend::Opaque, "{own:?}");
         assert!(alphas(&mesh).iter().all(|a| *a == 255), "{own:?}");
     }
+}
+
+#[test]
+fn the_rigged_export_says_which_materials_are_see_through() {
+    let exported = |own| {
+        let out = blended_out(own, None);
+        let export = out
+            .extra_exports
+            .iter()
+            .find(|e| e.label == "Export As glTF (rigged)")
+            .expect("the export");
+        let glb = (export.build)(&[], std::path::Path::new("out")).unwrap();
+        String::from_utf8_lossy(&glb).into_owned()
+    };
+    assert!(exported(Some(("BLEND_Translucent", true))).contains("\"alphaMode\":\"BLEND\""));
+    assert!(exported(Some(("BLEND_Masked", true))).contains("\"alphaMode\":\"MASK\""));
+    assert!(!exported(None).contains("alphaMode"));
 }
 
 #[test]
@@ -415,7 +436,10 @@ fn a_rotation_is_mirrored_with_the_axis() {
 #[test]
 fn the_rig_has_the_bones_and_each_section_as_a_part() {
     let mesh = read_back(&[triangle()]);
-    let model = rigged(&mesh, vec![("00_Skin".into(), vec![1, 2, 3])]);
+    let model = rigged(&mesh, vec![("00_Skin".into(), vec![1, 2, 3])], &[]);
+    assert_eq!(model.parts[0].blend, super::Blend::Opaque);
+    let see_through = rigged(&mesh, Vec::new(), &[super::Blend::Alpha]);
+    assert_eq!(see_through.parts[0].blend, super::Blend::Alpha);
     assert!(model.z_up);
     assert_eq!(model.bones.len(), 2);
     assert_eq!(model.bones[0].name, "Root");
@@ -462,7 +486,7 @@ fn a_part_holds_only_its_own_vertices() {
         weights: vec![([0, 0, 0, 0], [255, 0, 0, 0]); 6],
         ..one
     };
-    let model = rigged(&read_back(&[two]), Vec::new());
+    let model = rigged(&read_back(&[two]), Vec::new(), &[]);
     assert_eq!(model.parts.len(), 2);
     assert_eq!(model.parts[1].positions, [[0.09, -0.09, 0.09]; 3]);
     assert_eq!(model.parts[1].indices, [0, 1, 2]);
@@ -483,7 +507,7 @@ fn the_four_heaviest_of_eight_bones_are_kept() {
         more_weights: Some(vec![([1, 0, 1, 0], [40, 30, 20, 5]); 3]),
         ..triangle()
     };
-    let model = rigged(&read_back(&[spec]), Vec::new());
+    let model = rigged(&read_back(&[spec]), Vec::new(), &[]);
     let skin = model.parts[0].skin[0];
     // 60 on place 1 (bone 0), 40 on place 1, 30 on place 0 (bone 1), 20
     // on place 1; the 90 names no bone and is left out.
