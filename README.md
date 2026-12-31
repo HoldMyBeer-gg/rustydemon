@@ -9,6 +9,7 @@ Browse, search, preview and export what is inside:
 - **MPK:** Diablo Immortal
 - **MYP:** Star Wars: The Old Republic
 - **Frostbite:** Dragon Age: Inquisition
+- **Unreal Engine paks:** Torchlight: Infinite
 
 > **For personal and educational use only.**
 
@@ -222,6 +223,7 @@ The product UID is detected automatically:
 | Diablo Immortal | `anbs` (MPK packages, see below) |
 | Star Wars: The Old Republic | `swtor` (MYP archives) |
 | Dragon Age: Inquisition | `dai` (Frostbite archives) |
+| Torchlight: Infinite | `unreal` (Unreal Engine paks) |
 
 Diablo III names every file from the game's own tables (`CoreTOC.dat` and
 `Packages.dat`), so the tree fills in without a listfile, under paths such as
