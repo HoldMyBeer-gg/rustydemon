@@ -7,6 +7,7 @@
 //! from the same game has bones of the same names, so the animation can
 //! be played on it in a program that reads both files.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rustydemon_unreal::{file_of, Animation, Package, Skeleton};
@@ -49,10 +50,56 @@ fn times(frames: &[f32], count: usize, seconds: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The animation for the glTF writer: the skeleton's bones, and the keys
-/// of each bone the animation moves.  A track for a bone the skeleton
-/// does not have is left out.
+/// The animation as a clip for the glTF writer, on the bones named
+/// `onto`: those of a mesh, or of the skeleton itself.  A track finds
+/// its bone by the name the skeleton gives it, the first of that name;
+/// one for a bone that is not among them is left out.
+pub fn clip(
+    skeleton: &Skeleton,
+    animation: &Animation,
+    name: &str,
+    onto: &[String],
+) -> gltf::Animation {
+    let mut place: HashMap<&str, usize> = HashMap::new();
+    for (at, bone) in onto.iter().enumerate() {
+        place.entry(bone.as_str()).or_insert(at);
+    }
+    let mut channels = Vec::new();
+    for track in &animation.tracks {
+        let bone = skeleton
+            .bones
+            .get(track.bone)
+            .and_then(|b| place.get(b.name.as_str()));
+        let Some(&bone) = bone else {
+            continue;
+        };
+        if let Some(keys) = &track.translation {
+            channels.push(gltf::Channel {
+                bone,
+                times: times(&keys.frames, animation.frames, animation.seconds),
+                values: gltf::Values::Translation(
+                    keys.values.iter().copied().map(in_metres).collect(),
+                ),
+            });
+        }
+        if let Some(keys) = &track.rotation {
+            channels.push(gltf::Channel {
+                bone,
+                times: times(&keys.frames, animation.frames, animation.seconds),
+                values: gltf::Values::Rotation(keys.values.iter().copied().map(mirrored).collect()),
+            });
+        }
+    }
+    gltf::Animation {
+        name: name.to_owned(),
+        channels,
+    }
+}
+
+/// The animation for the glTF writer, on its own skeleton: the
+/// skeleton's bones, and the keys of each bone the animation moves.
 pub fn animated(skeleton: &Skeleton, animation: &Animation, name: &str) -> gltf::Model {
+    let names: Vec<String> = skeleton.bones.iter().map(|b| b.name.clone()).collect();
     let bones = skeleton
         .bones
         .iter()
@@ -64,41 +111,16 @@ pub fn animated(skeleton: &Skeleton, animation: &Animation, name: &str) -> gltf:
             scale: b.scale,
         })
         .collect();
-    let mut channels = Vec::new();
-    for track in &animation.tracks {
-        if track.bone >= skeleton.bones.len() {
-            continue;
-        }
-        if let Some(keys) = &track.translation {
-            channels.push(gltf::Channel {
-                bone: track.bone,
-                times: times(&keys.frames, animation.frames, animation.seconds),
-                values: gltf::Values::Translation(
-                    keys.values.iter().copied().map(in_metres).collect(),
-                ),
-            });
-        }
-        if let Some(keys) = &track.rotation {
-            channels.push(gltf::Channel {
-                bone: track.bone,
-                times: times(&keys.frames, animation.frames, animation.seconds),
-                values: gltf::Values::Rotation(keys.values.iter().copied().map(mirrored).collect()),
-            });
-        }
-    }
     gltf::Model {
         bones,
-        animations: vec![gltf::Animation {
-            name: name.to_owned(),
-            channels,
-        }],
+        animations: vec![clip(skeleton, animation, name, &names)],
         z_up: true,
         ..Default::default()
     }
 }
 
 /// The skeleton the animation names, and the file it is in.
-fn skeleton_of(
+pub(super) fn skeleton_of(
     package: &Package,
     animation: &Animation,
     project: &str,

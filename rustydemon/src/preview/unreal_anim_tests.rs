@@ -209,6 +209,32 @@ fn keys_are_timed_across_the_length_and_turned_to_the_exports_axes() {
     assert_eq!(values[0].map(f32::abs), [0.0, 0.0, 0.0, 1.0]);
 }
 
+/// A mesh numbers its bones its own way, so a track finds its bone on
+/// a mesh by the bone's name.
+#[test]
+fn a_clip_is_put_on_a_meshes_bones_by_their_names() {
+    let mut tracks = waving();
+    // Hand, which the mesh below does not have, and Root.
+    tracks.push((2, Some(floats(7, &[[1.0, 2.0, 3.0]])), None));
+    tracks.push((0, None, Some(identity())));
+    let (bones, moves) = read_back(3, 2.0, &tracks);
+    let onto = ["Spine".to_owned(), "Root".to_owned(), "Tail".to_owned()];
+    let made = clip(&bones, &moves, "ACT_Wave", &onto);
+    assert_eq!(made.name, "ACT_Wave");
+    let moved: Vec<usize> = made.channels.iter().map(|c| c.bone).collect();
+    // Spine's two channels on the mesh's bone 0, Root's one on bone 1.
+    assert_eq!(moved, [0, 0, 1]);
+    assert_eq!(made.channels[0].times, [0.0, 1.0, 2.0]);
+    // On no bones at all, nothing is left.
+    assert!(clip(&bones, &moves, "x", &[]).channels.is_empty());
+    // Two bones of one name: the first is the one moved.
+    let twice = ["Spine".to_owned(), "Spine".to_owned()];
+    assert!(clip(&bones, &moves, "x", &twice)
+        .channels
+        .iter()
+        .all(|c| c.bone == 0));
+}
+
 #[test]
 fn a_track_for_a_bone_the_skeleton_does_not_have_is_left_out() {
     let mut tracks = waving();
@@ -324,4 +350,74 @@ fn a_real_animation_is_shown() {
     if let (Ok(to), Some(glb)) = (std::env::var("UNREAL_GLB"), export(&out)) {
         std::fs::write(&to, glb).unwrap();
     }
+}
+
+/// Writes the mesh `UNREAL_MESH` names with the animations
+/// `UNREAL_ANIMATIONS` names, commas between them, as one file at
+/// `UNREAL_GLB`: what an export of a mesh with animations would hold.
+/// Does nothing when any of them, or `UNREAL_INSTALL`, is not set.
+#[test]
+fn a_real_mesh_is_exported_with_animations() {
+    use super::unreal_mesh;
+    use rustydemon_unreal::{Package, SkeletalMesh};
+    let (Some(root), Ok(mesh_path), Ok(animations), Ok(to)) = (
+        std::env::var_os("UNREAL_INSTALL"),
+        std::env::var("UNREAL_MESH"),
+        std::env::var("UNREAL_ANIMATIONS"),
+        std::env::var("UNREAL_GLB"),
+    ) else {
+        return;
+    };
+    let install = rustydemon_unreal::Install::open(std::path::Path::new(&root)).unwrap();
+    let by_name = |p: &str| install.read_path(p).and_then(Result::ok);
+    let object = |path: &str, class: &str| -> (Package, Vec<u8>) {
+        let package = Package::parse(&by_name(path).expect("the file")).unwrap();
+        let second = by_name(&path.replace(".uasset", ".uexp")).expect("its data");
+        let export = package
+            .exports
+            .iter()
+            .find(|e| package.class_of(e) == Some(class))
+            .expect("the object");
+        let data = package.data(export, &second).unwrap().to_vec();
+        (package, data)
+    };
+
+    let (package, data) = object(&mesh_path, "SkeletalMesh");
+    let mesh = SkeletalMesh::parse(&package.names, &data).unwrap();
+    let shown = unreal_mesh::build_with(&mesh_path, &by_name(&mesh_path).unwrap(), &by_name);
+    let drawn = shown.mesh3d.expect("a mesh");
+    let mut textures = Vec::new();
+    let mut blends = vec![super::Blend::Opaque; mesh.materials.len()];
+    for batch in &drawn.batches {
+        if let Some(blend) = blends.get_mut(batch.material_id as usize) {
+            *blend = batch.blend;
+        }
+    }
+    for (at, (material, slot)) in drawn.materials.iter().zip(&mesh.materials).enumerate() {
+        if let Some(rgba) = &material.rgba {
+            let png = super::encode_png(rgba, material.width, material.height).unwrap();
+            textures.push((unreal_mesh::material_name(at, &slot.slot), png));
+        }
+    }
+    let mut model = unreal_mesh::rigged(&mesh, textures, &blends);
+    let onto: Vec<String> = mesh.bones.iter().map(|b| b.name.clone()).collect();
+    for path in animations.split(',') {
+        let (package, data) = object(path, "AnimSequence");
+        let moves = Animation::parse(&package.names, &data).unwrap();
+        let project = path.split('/').next().unwrap_or("");
+        let (_, bones) = skeleton_of(&package, &moves, project, &by_name).unwrap();
+        let name = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".uasset");
+        let made = clip(&bones, &moves, name, &onto);
+        println!(
+            "{name}: {} channels on the mesh's {} bones",
+            made.channels.len(),
+            onto.len()
+        );
+        model.animations.push(made);
+    }
+    std::fs::write(&to, super::gltf::to_glb(&model)).unwrap();
 }
