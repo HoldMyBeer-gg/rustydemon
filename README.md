@@ -35,6 +35,10 @@ Browse, search, preview and export what is inside:
 |-----------------------------------|------------------------------|
 | ![A rancor mount from Star Wars: The Old Republic](screenshots/swtor_gr2.png) | ![The head of Solas from Dragon Age: Inquisition](screenshots/dai_mesh.png) |
 
+| Torchlight: Infinite character (Steam Deck) |
+|---------------------------------------------|
+| ![Erika from Torchlight: Infinite in the 3D preview on Steam Deck](screenshots/tli_mesh.png) |
+
 | Diablo Immortal mesh (macOS) | StarCraft `.grp` sprite (Steam Deck) |
 |------------------------------|--------------------------------------|
 | ![Diablo Immortal mesh preview on macOS](screenshots/di_mesh.png) | ![StarCraft GRP sprite preview on Steam Deck](screenshots/sc1_grp.png) |
