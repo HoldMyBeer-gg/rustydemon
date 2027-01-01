@@ -33,7 +33,7 @@ Browse, search, preview and export what is inside:
 
 | Star Wars: The Old Republic model | Dragon Age: Inquisition mesh |
 |-----------------------------------|------------------------------|
-| ![A rancor mount from Star Wars: The Old Republic](screenshots/swtor_gr2.png) | ![The head of Solas from Dragon Age: Inquisition](screenshots/dai_mesh.png) |
+| ![The T7 astromech droid from Star Wars: The Old Republic](screenshots/swtor_gr2.png) | ![The head of Solas from Dragon Age: Inquisition](screenshots/dai_mesh.png) |
 
 | Torchlight: Infinite character (Steam Deck) | StarCraft II model (Steam Deck) |
 |---------------------------------------------|----------------------------------|
