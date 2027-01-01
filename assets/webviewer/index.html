@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model viewer</title>
+<link rel="icon" type="image/png" href="icon.png">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #14161c; color: #e7e9ee;
+    font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 260px;
+    background: rgba(26,29,37,.92); border: 1px solid #333846; border-radius: 10px;
+    padding: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+  #panel h1 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: #aab0be; }
+  #search { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 7px;
+    border: 1px solid #3a4152; background: #10121a; color: #e7e9ee; outline: none; }
+  #search:focus { border-color: #5b7cff; }
+  #list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 46vh;
+    overflow-y: auto; }
+  #list li { padding: 6px 9px; border-radius: 6px; cursor: pointer;
+    display: flex; justify-content: space-between; gap: 8px; }
+  #list li:hover { background: #20243040; }
+  #list li.on { background: #5b7cff2e; color: #cdd6ff; }
+  #list li .id { color: #6b7280; font-variant-numeric: tabular-nums; }
+  #empty { color: #6b7280; padding: 8px 9px; }
+  #status { position: fixed; bottom: 10px; left: 12px; color: #6b7280; font-size: 12px; }
+  #err { position: fixed; inset: 0; display: none; place-items: center;
+    background: #14161c; color: #ff9b9b; padding: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="panel">
+  <h1>Animations</h1>
+  <input id="search" type="text" placeholder="Search, e.g. run, dance" autocomplete="off" spellcheck="false">
+  <ul id="list"></ul>
+  <div id="empty" hidden>No animation matches.</div>
+</div>
+<div id="status">Loading.</div>
+<div id="err"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/build/three.module.js",
+    "three/addons/": "./vendor/three/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const GLB_URL = 'model.glb';
+
+const stage = document.getElementById('stage');
+const statusEl = document.getElementById('status');
+const errEl = document.getElementById('err');
+const searchEl = document.getElementById('search');
+const listEl = document.getElementById('list');
+const emptyEl = document.getElementById('empty');
+
+function fail(msg) {
+  errEl.textContent = msg;
+  errEl.style.display = 'grid';
+  statusEl.textContent = '';
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161c);
+
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 5000);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 2.2));
+const key = new THREE.DirectionalLight(0xffffff, 1.4);
+key.position.set(3, 5, 4);
+scene.add(key);
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+// A small orbit: drag to rotate, wheel to zoom. No extra dependency.
+let yaw = 0.5, pitch = 0.3, dist = 3, target = new THREE.Vector3();
+let dragging = false, lx = 0, ly = 0;
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  yaw -= (e.clientX - lx) * 0.01; pitch += (e.clientY - ly) * 0.01;
+  pitch = Math.max(-1.4, Math.min(1.4, pitch));
+  lx = e.clientX; ly = e.clientY;
+});
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault();
+  dist *= (1 + Math.sign(e.deltaY) * 0.1);
+  dist = Math.max(0.1, Math.min(2000, dist));
+}, { passive: false });
+
+function placeCamera() {
+  const x = target.x + dist * Math.cos(pitch) * Math.sin(yaw);
+  const y = target.y + dist * Math.sin(pitch);
+  const z = target.z + dist * Math.cos(pitch) * Math.cos(yaw);
+  camera.position.set(x, y, z);
+  camera.lookAt(target);
+}
+
+let mixer = null;
+let clips = [];
+let current = null;
+const clock = new THREE.Clock();
+
+function frameModel(root) {
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  target.copy(center);
+  dist = Math.max(size.x, size.y, size.z) * 1.8 || 3;
+  camera.near = dist / 100; camera.far = dist * 100;
+  camera.updateProjectionMatrix();
+}
+
+function playClip(i) {
+  if (!mixer || !clips[i]) return;
+  mixer.stopAllAction();
+  const action = mixer.clipAction(clips[i]);
+  action.reset().play();
+  current = i;
+  renderList(searchEl.value);
+}
+
+function renderList(q) {
+  q = q.trim().toLowerCase();
+  listEl.textContent = '';
+  let shown = 0;
+  clips.forEach((clip, i) => {
+    if (q && !clip.name.toLowerCase().includes(q)) return;
+    shown++;
+    const li = document.createElement('li');
+    if (i === current) li.className = 'on';
+    const name = document.createElement('span');
+    name.textContent = clip.name;
+    li.appendChild(name);
+    li.addEventListener('click', () => playClip(i));
+    listEl.appendChild(li);
+  });
+  emptyEl.hidden = shown !== 0;
+}
+
+searchEl.addEventListener('input', () => renderList(searchEl.value));
+searchEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const first = listEl.querySelector('li');
+    if (first) first.click();
+  }
+});
+
+new GLTFLoader().load(GLB_URL, gltf => {
+  const root = gltf.scene;
+  scene.add(root);
+  frameModel(root);
+  clips = gltf.animations || [];
+  if (clips.length) {
+    mixer = new THREE.AnimationMixer(root);
+    playClip(0);
+    statusEl.textContent = clips.length + ' animation' + (clips.length === 1 ? '' : 's') + '. Drag to orbit, scroll to zoom.';
+  } else {
+    statusEl.textContent = 'No animations in this model. Drag to orbit, scroll to zoom.';
+    document.getElementById('panel').style.display = 'none';
+  }
+  renderList('');
+}, xhr => {
+  if (xhr.total) statusEl.textContent = 'Loading ' + Math.round(xhr.loaded / xhr.total * 100) + '%.';
+}, err => {
+  fail('Could not load model.glb: ' + (err && err.message ? err.message : err));
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (mixer) mixer.update(clock.getDelta());
+  placeCamera();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
