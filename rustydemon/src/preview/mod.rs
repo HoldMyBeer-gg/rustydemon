@@ -54,6 +54,10 @@ pub mod grp_format;
 pub mod item_sets;
 pub mod m2;
 pub mod m2_anim;
+pub mod m2_anim_names;
+mod m2_anim_names_table;
+#[cfg(test)]
+mod m2_anim_names_tests;
 #[cfg(test)]
 mod m2_anim_tests;
 pub mod m2_lite;

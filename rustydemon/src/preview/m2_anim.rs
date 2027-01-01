@@ -49,6 +49,9 @@ impl Sequence {
         self.flags & 0x40 != 0
     }
     /// `0060-01`: the id and variation, as the game names the .anim file.
+    /// The exporter labels clips through [`super::m2_anim_names`] now; this
+    /// stays for the `.anim` naming the tests check.
+    #[cfg(test)]
     pub fn name(&self) -> String {
         format!("{:04}-{:02}", self.id, self.variation)
     }

@@ -180,7 +180,7 @@ mod animation {
         };
         let anims = animations(&m2(), &[clip]);
         assert_eq!(anims.len(), 1);
-        assert_eq!(anims[0].name, "0060-01");
+        assert_eq!(anims[0].name, "EmoteTalk (0060-01)");
         // Bone 0 is a root: its translation keys are the pivot plus the key,
         // with times in seconds.
         assert_eq!(
