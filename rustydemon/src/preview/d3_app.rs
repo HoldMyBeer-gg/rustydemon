@@ -686,6 +686,8 @@ impl super::PreviewPlugin for D3AppPreview {
                 Ok(to_glb(&app, &pngs, None, &parts))
             }),
         });
+        // The same model as one page that opens in a browser.
+        super::web_page::offer(&mut out.extra_exports);
         out
     }
 }

@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model viewer</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,RD_ICON_BASE64">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #14161c; color: #e7e9ee;
+    font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; }
+  #panels { position: fixed; top: 12px; left: 12px; display: flex; gap: 8px;
+    align-items: flex-start; }
+  .panel { background: rgba(26,29,37,.92); border: 1px solid #333846; border-radius: 10px;
+    padding: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.4); box-sizing: border-box; }
+  .panel h1 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: #aab0be; }
+  #panel { width: 260px; }
+  #seq { width: 360px; }
+  #moves { display: flex; flex-direction: column; gap: 6px; padding-top: 80px; }
+  button { font: inherit; color: #e7e9ee; background: #262b39; border: 1px solid #3a4152;
+    border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #2f3547; }
+  button:active:not(:disabled) { background: #3a4260; transform: translateY(1px); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.done, button.done:hover:not(:disabled) { background: #1f5a33; border-color: #6fe08a;
+    color: #d9ffe3; }
+  #seqlist li.noted { animation: noted 1s ease-out; }
+  @keyframes noted { from { background: #6fe08a55; } }
+  #seqlist { list-style: none; margin: 0; padding: 0; height: 46vh; overflow-y: auto;
+    border: 1px solid #333846; border-radius: 7px; background: #10121a80; }
+  #seqlist li { padding: 5px 8px; display: flex; align-items: center; gap: 6px;
+    cursor: pointer; border-radius: 6px; }
+  #seqlist li.sel { background: #5b7cff2e; color: #cdd6ff; }
+  #seqlist li.playing { box-shadow: inset 3px 0 0 #6fe08a; }
+  #seqlist li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  #seqlist li input[type=number] { width: 64px; padding: 3px 5px; border-radius: 5px;
+    border: 1px solid #3a4152; background: #10121a; color: #e7e9ee; }
+  #seqlist li label { color: #aab0be; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  #seqempty { color: #6b7280; padding: 8px 9px; }
+  #seqview { min-width: 84px; }
+  #seqsave { min-width: 82px; }
+  #seqrec { min-width: 70px; }
+  #seqbar { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  #seqclearlabel { color: #aab0be; font-size: 12px; cursor: pointer; }
+  #seqtotal { margin-left: auto; color: #6b7280; font-size: 12px;
+    font-variant-numeric: tabular-nums; }
+  #search { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 7px;
+    border: 1px solid #3a4152; background: #10121a; color: #e7e9ee; outline: none; }
+  #search:focus { border-color: #5b7cff; }
+  #list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 46vh;
+    overflow-y: auto; }
+  #list li { padding: 6px 9px; border-radius: 6px; cursor: pointer;
+    display: flex; justify-content: space-between; gap: 8px; }
+  #list li:hover { background: #20243040; }
+  #list li.on { background: #5b7cff2e; color: #cdd6ff; }
+  #list li .id { color: #6b7280; font-variant-numeric: tabular-nums; }
+  #empty { color: #6b7280; padding: 8px 9px; }
+  #status { position: fixed; bottom: 10px; left: 12px; color: #6b7280; font-size: 12px; }
+  #err { position: fixed; inset: 0; display: none; place-items: center;
+    background: #14161c; color: #ff9b9b; padding: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="panels">
+  <div id="panel" class="panel">
+    <h1>Animations</h1>
+    <input id="search" type="text" placeholder="Search, e.g. run, dance" autocomplete="off" spellcheck="false">
+    <ul id="list"></ul>
+    <div id="empty" hidden>No animation matches.</div>
+  </div>
+  <div id="moves">
+    <button id="seqadd" title="Add the chosen animation to the sequence" aria-label="Add to sequence">&rarr;</button>
+    <button id="seqdel" title="Take the chosen row out of the sequence" aria-label="Remove from sequence">&larr;</button>
+    <button id="sequp" title="Move the chosen row up" aria-label="Move up">&uarr;</button>
+    <button id="seqdown" title="Move the chosen row down" aria-label="Move down">&darr;</button>
+  </div>
+  <div id="seq" class="panel">
+    <h1>Sequence</h1>
+    <ul id="seqlist"><li id="seqempty">Pick an animation and press &rarr; to add it.</li></ul>
+    <div id="seqbar">
+      <button id="seqplay">Play</button>
+      <button id="seqstop">Stop</button>
+      <button id="seqview" title="Remember the view as it is now for the chosen row. Playback glides from each row's view to the next.">Set view</button>
+      <button id="seqrec" title="Play the sequence once and save it as a video">Record</button>
+      <button id="seqsave" title="Save the model with the sequence as its one animation, for Blender and other tools. The views are not part of it.">Save glb</button>
+      <label id="seqclearlabel" title="Record with nothing behind the model, for laying over other footage. Not every browser or player keeps it."><input id="seqclear" type="checkbox"> Clear background</label>
+      <span id="seqtotal"></span>
+    </div>
+  </div>
+</div>
+<div id="status">Loading.</div>
+<div id="err"></div>
+
+<!--RD:PAYLOAD-->
+<script id="rd-boot">
+// This page opens from disk, where a browser will not fetch a file that
+// sits beside it. So the three.js modules and the model are in the page,
+// as base64 in the elements above, and this hands them to the browser as
+// in-memory files before the module below asks for them.
+(() => {
+  const bytes = el => Uint8Array.from(atob(el.textContent.trim()), c => c.charCodeAt(0));
+  // In memory "./" and "../" lead nowhere, so the imports between the
+  // three.js files go by name through the import map instead.
+  const rename = [
+    ["'./three.core.js'", 'rd:core'],
+    ["'../utils/BufferGeometryUtils.js'", 'rd:bgu'],
+    ["'../utils/SkeletonUtils.js'", 'rd:skel'],
+  ];
+  const imports = {};
+  for (const el of document.querySelectorAll('script.rd-mod')) {
+    let source = new TextDecoder().decode(bytes(el));
+    for (const [from, to] of rename) source = source.split(from).join("'" + to + "'");
+    imports[el.dataset.name] = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  }
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports });
+  document.head.appendChild(map);
+  // The bytes are kept too: saving a sequence writes it into a copy.
+  window.RD_GLB_BYTES = bytes(document.getElementById('rd-glb'));
+  const glb = new Blob([window.RD_GLB_BYTES], { type: 'model/gltf-binary' });
+  window.RD_GLB_URL = URL.createObjectURL(glb);
+})();
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const GLB_URL = window.RD_GLB_URL;
+
+const stage = document.getElementById('stage');
+const statusEl = document.getElementById('status');
+const errEl = document.getElementById('err');
+const searchEl = document.getElementById('search');
+const listEl = document.getElementById('list');
+const emptyEl = document.getElementById('empty');
+
+function fail(msg) {
+  errEl.textContent = msg;
+  errEl.style.display = 'grid';
+  statusEl.textContent = '';
+}
+
+// Alpha, so a recording can leave the background out.
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const BACKGROUND = new THREE.Color(0x14161c);
+scene.background = BACKGROUND;
+
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 5000);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 2.2));
+const key = new THREE.DirectionalLight(0xffffff, 1.4);
+key.position.set(3, 5, 4);
+scene.add(key);
+
+const panelsEl = document.getElementById('panels');
+// The video recorder, while a recording runs.
+let recorder = null;
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  // The panels cover the left of the window, so the model is centred in
+  // what is left of it, as long as that is a fair share.
+  let covered = panelsEl.getBoundingClientRect().right;
+  if (!(covered > 0) || covered > w * 0.6 || recorder) covered = 0;
+  camera.setViewOffset(w, h, -covered / 2, 0, w, h);
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+// A small orbit: drag to rotate, wheel to zoom. No extra dependency.
+let yaw = 0.5, pitch = 0.3, dist = 3, target = new THREE.Vector3();
+let dragging = false, lx = 0, ly = 0;
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  // While a sequence plays, the rows hold the camera.
+  if (!dragging || playing) return;
+  yaw -= (e.clientX - lx) * 0.01; pitch += (e.clientY - ly) * 0.01;
+  pitch = Math.max(-1.4, Math.min(1.4, pitch));
+  lx = e.clientX; ly = e.clientY;
+});
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (playing) return;
+  dist *= (1 + Math.sign(e.deltaY) * 0.1);
+  dist = Math.max(0.1, Math.min(2000, dist));
+}, { passive: false });
+
+function placeCamera() {
+  const x = target.x + dist * Math.cos(pitch) * Math.sin(yaw);
+  const y = target.y + dist * Math.sin(pitch);
+  const z = target.z + dist * Math.cos(pitch) * Math.cos(yaw);
+  camera.position.set(x, y, z);
+  camera.lookAt(target);
+}
+
+let mixer = null;
+let clips = [];
+let current = null;
+const clock = new THREE.Clock();
+
+// Frames the model as it stands now, bones and all: an animation can
+// carry it far from where its rest pose sits (a flier hangs in the air).
+function frameModel(root) {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root, true);
+  if (box.isEmpty() || ![...box.min.toArray(), ...box.max.toArray()].every(Number.isFinite)) {
+    box.setFromObject(root);
+  }
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  target.copy(center);
+  dist = Math.max(size.x, size.y, size.z) * 1.8 || 3;
+  camera.near = dist / 100; camera.far = dist * 100;
+  camera.updateProjectionMatrix();
+}
+
+// The export carries no normals, on purpose: a flat import shows how a
+// model is built. Here it should look as it does in game, so each vertex
+// gets the average of the faces around it. Vertices at the same place
+// share one, or every texture seam would show as a crease.
+function smoothNormals(geometry) {
+  const pos = geometry.attributes.position;
+  if (!pos || geometry.attributes.normal) return;
+  const index = geometry.index;
+  const corners = index ? index.count : pos.count;
+  const keys = new Array(pos.count);
+  const sums = new Map();
+  for (let i = 0; i < pos.count; i++) {
+    const key = pos.getX(i) + ',' + pos.getY(i) + ',' + pos.getZ(i);
+    keys[i] = key;
+    if (!sums.has(key)) sums.set(key, new THREE.Vector3());
+  }
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let f = 0; f + 2 < corners; f += 3) {
+    const ia = index ? index.getX(f) : f;
+    const ib = index ? index.getX(f + 1) : f + 1;
+    const ic = index ? index.getX(f + 2) : f + 2;
+    if (ia >= pos.count || ib >= pos.count || ic >= pos.count) continue;
+    a.fromBufferAttribute(pos, ia);
+    b.fromBufferAttribute(pos, ib).sub(a);
+    c.fromBufferAttribute(pos, ic).sub(a);
+    // The cross product is as long as the face is large, so big faces
+    // count for more.
+    b.cross(c);
+    if (!Number.isFinite(b.lengthSq())) continue;
+    sums.get(keys[ia]).add(b);
+    sums.get(keys[ib]).add(b);
+    sums.get(keys[ic]).add(b);
+  }
+  const normals = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const n = sums.get(keys[i]);
+    const len = n.length();
+    if (len > 0) normals.set([n.x / len, n.y / len, n.z / len], i * 3);
+    else normals.set([0, 1, 0], i * 3);
+  }
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+}
+
+// glTF cannot say "add this to what is behind" or "multiply it", so the
+// export names those in the material's extras, which the loader hands
+// over as userData. Without this a glow draws as a solid square. A glow
+// is also unlit: a lit one picks up the lamp's sheen on its black
+// background, and adding that draws the square again in grey.
+// Each is [colour source, colour destination, adds light]. The ones that
+// add light are drawn by the shader below; the others darken what is
+// behind and leave its alpha alone.
+const BLENDS = {
+  add: [THREE.OneFactor, THREE.OneFactor, true],
+  add_alpha: [THREE.OneFactor, THREE.OneFactor, true],
+  mod: [THREE.DstColorFactor, THREE.ZeroFactor, false],
+  mod2x: [THREE.DstColorFactor, THREE.SrcColorFactor, false],
+};
+
+function glowMaterial(material) {
+  const word = material.userData && material.userData.blend;
+  if (!Object.hasOwn(BLENDS, word)) return material;
+  const [src, dst, light] = BLENDS[word];
+  const glow = new THREE.MeshBasicMaterial({
+    name: material.name,
+    map: material.map,
+    side: material.side,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: src,
+    blendDst: dst,
+    // Over a clear background the picture's alpha matters. Light covers
+    // what is behind it only as far as it is bright, and a part that
+    // darkens covers nothing. Written plainly, a glow's square would come
+    // out solid in a recording.
+    blendSrcAlpha: light ? THREE.OneMinusDstAlphaFactor : THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
+  });
+  if (light) {
+    const scaled = word === 'add_alpha';
+    glow.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <colorspace_fragment>',
+        '#include <colorspace_fragment>\n'
+          + (scaled ? 'gl_FragColor.rgb *= gl_FragColor.a;\n' : '')
+          + 'gl_FragColor.a = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b));',
+      );
+    };
+    // The two kinds compile to different shaders.
+    glow.customProgramCacheKey = () => 'rd-glow-' + word;
+  }
+  return glow;
+}
+
+function startClip(i) {
+  mixer.stopAllAction();
+  mixer.clipAction(clips[i]).reset().play();
+}
+
+function playClip(i) {
+  if (!mixer || !clips[i]) return;
+  stopSequence();
+  startClip(i);
+  current = i;
+  renderList(searchEl.value);
+}
+
+// The sequence: animations played one after another, each for a set
+// time. A time longer than the animation loops it, a shorter one cuts
+// it off.
+const seqListEl = document.getElementById('seqlist');
+const seqTotalEl = document.getElementById('seqtotal');
+const seqButtons = {};
+for (const id of ['seqadd', 'seqdel', 'sequp', 'seqdown', 'seqplay', 'seqstop', 'seqview', 'seqrec', 'seqsave']) {
+  seqButtons[id] = document.getElementById(id);
+}
+// One row may run ten minutes at most, and there may be 500 rows.
+const MAX_ROW_MS = 600000;
+const MAX_ROWS = 500;
+let sequence = [];   // { clip, amount, unit: 'ms' | 's', view: { yaw, pitch, dist } }
+let chosenRow = -1;
+let playing = null;  // { row, left } while the sequence runs; left in seconds
+let rowSerial = 0;
+
+function rowMs(row) {
+  const ms = row.unit === 's' ? row.amount * 1000 : row.amount;
+  return Math.max(1, Math.min(MAX_ROW_MS, ms));
+}
+
+// A whole number of the row's unit, kept inside what a row may run.
+function cleanAmount(text, unit) {
+  const most = unit === 's' ? MAX_ROW_MS / 1000 : MAX_ROW_MS;
+  const n = Number.parseInt(text, 10);
+  return Number.isFinite(n) ? Math.max(1, Math.min(most, n)) : 1;
+}
+
+function refreshSequenceBar() {
+  const total = sequence.reduce((sum, row) => sum + rowMs(row), 0);
+  seqTotalEl.textContent = sequence.length ? 'Total ' + (total / 1000).toFixed(1) + ' s' : '';
+  seqButtons.seqadd.disabled = current === null || sequence.length >= MAX_ROWS;
+  seqButtons.seqdel.disabled = chosenRow < 0;
+  seqButtons.sequp.disabled = chosenRow <= 0;
+  seqButtons.seqdown.disabled = chosenRow < 0 || chosenRow >= sequence.length - 1;
+  seqButtons.seqplay.disabled = sequence.length === 0 || playing !== null;
+  seqButtons.seqstop.disabled = playing === null;
+  seqButtons.seqview.disabled = chosenRow < 0 || playing !== null;
+  seqButtons.seqrec.disabled = sequence.length === 0 || playing !== null || !canRecord;
+  seqButtons.seqsave.disabled = sequence.length === 0;
+}
+
+function renderSequence() {
+  seqListEl.textContent = '';
+  if (!sequence.length) {
+    const li = document.createElement('li');
+    li.id = 'seqempty';
+    li.textContent = 'Pick an animation and press \u2192 to add it.';
+    seqListEl.appendChild(li);
+  }
+  sequence.forEach((row, i) => {
+    const li = document.createElement('li');
+    if (i === chosenRow) li.classList.add('sel');
+    if (playing && playing.row === i) li.classList.add('playing');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = clips[row.clip].name;
+    name.title = clips[row.clip].name;
+    const amount = document.createElement('input');
+    amount.type = 'number';
+    amount.min = '1';
+    amount.step = '1';
+    amount.value = String(row.amount);
+    amount.setAttribute('aria-label', 'How long ' + clips[row.clip].name + ' plays');
+    amount.addEventListener('change', () => {
+      row.amount = cleanAmount(amount.value, row.unit);
+      amount.value = String(row.amount);
+      refreshSequenceBar();
+    });
+    li.append(name, amount);
+    const group = 'unit' + (rowSerial++);
+    for (const unit of ['ms', 's']) {
+      const label = document.createElement('label');
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = group;
+      radio.checked = row.unit === unit;
+      radio.addEventListener('change', () => {
+        if (row.unit === unit) return;
+        // Keep the same length of time across the switch, to the
+        // nearest whole number of the new unit.
+        const ms = rowMs(row);
+        row.unit = unit;
+        row.amount = cleanAmount(String(unit === 's' ? Math.round(ms / 1000) : ms), unit);
+        amount.value = String(row.amount);
+        refreshSequenceBar();
+      });
+      label.append(radio, ' ' + unit);
+      li.appendChild(label);
+    }
+    li.addEventListener('click', e => {
+      if (e.target.closest('input, label')) return;
+      chosenRow = i;
+      // Show the view this row holds.
+      if (!playing) ({ yaw, pitch, dist } = row.view);
+      renderSequence();
+    });
+    seqListEl.appendChild(li);
+  });
+  const shown = seqListEl.querySelector('li.playing') || seqListEl.querySelector('li.sel');
+  if (shown) shown.scrollIntoView({ block: 'nearest' });
+  refreshSequenceBar();
+}
+
+function startRow(i) {
+  playing = { row: i, left: rowMs(sequence[i]) / 1000 };
+  startClip(sequence[i].clip);
+  renderSequence();
+}
+
+function stopSequence() {
+  if (!playing) return;
+  playing = null;
+  finishRecording();
+  if (current !== null) startClip(current);
+  renderSequence();
+}
+
+// Moves the sequence on by `dt` seconds and returns how much of `dt` the
+// mixer should still play, so a row never runs past its time.
+function stepSequence(dt) {
+  if (!playing) return dt;
+  while (dt >= playing.left) {
+    // Finish this row exactly, then go to the next.
+    mixer.update(playing.left);
+    dt -= playing.left;
+    const next = playing.row + 1;
+    if (next >= sequence.length) {
+      stopSequence();
+      return 0;
+    }
+    startRow(next);
+  }
+  playing.left -= dt;
+  // The camera glides from this row's view to the next row's over the
+  // row's time; the last row holds its own.
+  const row = sequence[playing.row];
+  const from = row.view;
+  const to = (sequence[playing.row + 1] || row).view;
+  const t = 1 - playing.left / (rowMs(row) / 1000);
+  yaw = from.yaw + (to.yaw - from.yaw) * t;
+  pitch = from.pitch + (to.pitch - from.pitch) * t;
+  dist = from.dist + (to.dist - from.dist) * t;
+  return dt;
+}
+
+// Shows on the button itself that a press did something: it turns green
+// and says `word` for a moment, then goes back.
+const flashing = new Map();
+function flash(button, word) {
+  const running = flashing.get(button);
+  const label = running ? running.label : button.textContent;
+  if (running) clearTimeout(running.timer);
+  button.textContent = word;
+  button.classList.add('done');
+  const timer = setTimeout(() => {
+    button.textContent = label;
+    button.classList.remove('done');
+    flashing.delete(button);
+  }, 1200);
+  flashing.set(button, { label, timer });
+}
+
+// Recording: the browser films the canvas while the sequence plays once.
+const VIDEO_TYPES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+const videoType = typeof MediaRecorder === 'undefined' ? undefined
+  : VIDEO_TYPES.find(type => MediaRecorder.isTypeSupported(type));
+const canRecord = videoType !== undefined && typeof renderer.domElement.captureStream === 'function';
+function finishRecording() {
+  if (!recorder) return;
+  const done = recorder;
+  recorder = null;
+  done.stop();
+  scene.background = BACKGROUND;
+  resize();
+}
+
+function startRecording() {
+  if (!canRecord || !mixer || !sequence.length || playing) return;
+  const chunks = [];
+  try {
+    recorder = new MediaRecorder(renderer.domElement.captureStream(60), { mimeType: videoType });
+  } catch (err) {
+    recorder = null;
+    statusEl.textContent = 'This browser could not start a recording: ' + (err && err.message ? err.message : err);
+    return;
+  }
+  recorder.addEventListener('dataavailable', e => { if (e.data.size) chunks.push(e.data); });
+  recorder.addEventListener('stop', () => {
+    const url = URL.createObjectURL(new Blob(chunks, { type: videoType }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'sequence.' + (videoType.startsWith('video/mp4') ? 'mp4' : 'webm');
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    statusEl.textContent = 'Saved the recording.';
+    flash(seqButtons.seqrec, 'Saved');
+  });
+  statusEl.textContent = 'Recording. It stops by itself at the end of the sequence.';
+  // The film has no panels in it, so the model goes back to the middle.
+  resize();
+  if (document.getElementById('seqclear').checked) {
+    scene.background = null;
+    renderer.setClearColor(0x000000, 0);
+  }
+  recorder.start();
+  startRow(0);
+}
+
+seqButtons.seqadd.addEventListener('click', () => {
+  if (current === null || !clips[current] || sequence.length >= MAX_ROWS) return;
+  const ms = Math.round(clips[current].duration * 1000);
+  sequence.push({
+    clip: current,
+    amount: cleanAmount(String(ms), 'ms'),
+    unit: 'ms',
+    view: { yaw, pitch, dist },
+  });
+  chosenRow = sequence.length - 1;
+  renderSequence();
+});
+seqButtons.seqdel.addEventListener('click', () => {
+  if (chosenRow < 0) return;
+  stopSequence();
+  sequence.splice(chosenRow, 1);
+  chosenRow = Math.min(chosenRow, sequence.length - 1);
+  renderSequence();
+});
+function moveRow(by) {
+  const to = chosenRow + by;
+  if (chosenRow < 0 || to < 0 || to >= sequence.length) return;
+  stopSequence();
+  [sequence[chosenRow], sequence[to]] = [sequence[to], sequence[chosenRow]];
+  chosenRow = to;
+  renderSequence();
+}
+seqButtons.sequp.addEventListener('click', () => moveRow(-1));
+seqButtons.seqdown.addEventListener('click', () => moveRow(1));
+seqButtons.seqplay.addEventListener('click', () => {
+  if (!mixer || !sequence.length) return;
+  startRow(0);
+});
+seqButtons.seqstop.addEventListener('click', stopSequence);
+seqButtons.seqview.addEventListener('click', () => {
+  if (chosenRow < 0 || playing) return;
+  sequence[chosenRow].view = { yaw, pitch, dist };
+  statusEl.textContent = 'Row ' + (chosenRow + 1) + ' holds this view.';
+  flash(seqButtons.seqview, 'View set');
+  const row = seqListEl.children[chosenRow];
+  if (row) {
+    row.classList.remove('noted');
+    void row.offsetWidth;  // lets the same row pulse twice in a row
+    row.classList.add('noted');
+  }
+});
+seqButtons.seqrec.addEventListener('click', startRecording);
+
+// Saving a sequence as a glb. The chained animation is written into a
+// copy of the model's own bytes, so the mesh, textures and materials come
+// out exactly as they went in. Nothing here trusts the numbers it reads:
+// every offset and count is checked against the data before use.
+
+// The last key of a row sits this many seconds before the next row
+// starts, so one pose cuts to the next as it does in playback.
+const ROW_GAP = 0.001;
+const MAX_KEYS = 2000000;
+const PATHS = { translation: 3, rotation: 4, scale: 3 };
+const REST = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
+const unreadable = () => new Error('The model in this page is not one the sequence can be written into.');
+
+function readGlb(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length < 20 || view.getUint32(0, true) !== 0x46546c67) throw unreadable();
+  const jsonLen = view.getUint32(12, true);
+  if (view.getUint32(16, true) !== 0x4e4f534a || jsonLen > bytes.length - 20) throw unreadable();
+  let json;
+  try {
+    json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(20, 20 + jsonLen)));
+  } catch {
+    throw unreadable();
+  }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw unreadable();
+  let bin = new Uint8Array(0);
+  const at = 20 + jsonLen;
+  if (bytes.length - at >= 8) {
+    const binLen = view.getUint32(at, true);
+    if (view.getUint32(at + 4, true) !== 0x004e4942 || binLen > bytes.length - at - 8) throw unreadable();
+    bin = bytes.subarray(at + 8, at + 8 + binLen);
+  }
+  return { json, bin };
+}
+
+const listOf = value => (Array.isArray(value) ? value : []);
+const wholeFrom = value => (Number.isSafeInteger(value) && value >= 0 ? value : -1);
+
+// The floats of accessor `index`, which must hold `width` of them a key.
+function readFloats(glb, index, width) {
+  const accessor = listOf(glb.json.accessors)[index];
+  const view = accessor && listOf(glb.json.bufferViews)[accessor.bufferView];
+  const type = { 1: 'SCALAR', 3: 'VEC3', 4: 'VEC4' }[width];
+  if (!accessor || !view || accessor.componentType !== 5126 || accessor.type !== type
+    || accessor.sparse || view.byteStride || (view.buffer || 0) !== 0) throw unreadable();
+  const count = wholeFrom(accessor.count);
+  const start = wholeFrom((view.byteOffset || 0) + (accessor.byteOffset || 0));
+  if (count < 0 || start < 0 || count > MAX_KEYS) throw unreadable();
+  const floats = count * width;
+  if (start > glb.bin.length || floats * 4 > glb.bin.length - start) throw unreadable();
+  const data = new DataView(glb.bin.buffer, glb.bin.byteOffset + start, floats * 4);
+  const out = new Float32Array(floats);
+  for (let i = 0; i < floats; i++) out[i] = data.getFloat32(i * 4, true);
+  return out;
+}
+
+// One animation's channels by "node/path", and how long it runs.
+function readClip(glb, index) {
+  const animation = listOf(glb.json.animations)[index];
+  if (!animation) throw unreadable();
+  const channels = new Map();
+  let length = 0;
+  for (const channel of listOf(animation.channels)) {
+    const target = channel && channel.target;
+    const width = target && Object.hasOwn(PATHS, target.path) ? PATHS[target.path] : 0;
+    const node = target ? wholeFrom(target.node) : -1;
+    if (!width || node < 0 || node >= listOf(glb.json.nodes).length) continue;
+    const sampler = listOf(animation.samplers)[channel.sampler];
+    if (!sampler) throw unreadable();
+    const step = sampler.interpolation === 'STEP';
+    if (!step && sampler.interpolation !== undefined && sampler.interpolation !== 'LINEAR') throw unreadable();
+    const times = readFloats(glb, sampler.input, 1);
+    const values = readFloats(glb, sampler.output, width);
+    if (!times.length || values.length !== times.length * width) throw unreadable();
+    for (let i = 0; i < times.length; i++) {
+      if (!Number.isFinite(times[i]) || times[i] < 0 || (i && times[i] < times[i - 1])) throw unreadable();
+    }
+    for (const value of values) if (!Number.isFinite(value)) throw unreadable();
+    length = Math.max(length, times[times.length - 1]);
+    channels.set(node + '/' + target.path, { node, path: target.path, width, step, times, values });
+  }
+  return { channels, length };
+}
+
+// The channel's value at `t` seconds, held before its first key and
+// after its last.
+function sampleChannel(channel, t) {
+  const { times, values, width } = channel;
+  const key = i => Array.from(values.subarray(i * width, i * width + width));
+  if (t <= times[0]) return key(0);
+  const last = times.length - 1;
+  if (t >= times[last]) return key(last);
+  let lo = 0, hi = last;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] <= t) lo = mid; else hi = mid;
+  }
+  const a = key(lo), b = key(hi);
+  const span = times[hi] - times[lo];
+  if (channel.step || !(span > 0)) return a;
+  const f = (t - times[lo]) / span;
+  if (width !== 4) return a.map((v, i) => v + (b[i] - v) * f);
+  const qa = new THREE.Quaternion(a[0], a[1], a[2], a[3]);
+  qa.slerp(new THREE.Quaternion(b[0], b[1], b[2], b[3]), f);
+  return [qa.x, qa.y, qa.z, qa.w];
+}
+
+// The model's bytes with `rows` ({ clip, seconds }) chained into its one
+// animation. Throws an Error with a message fit to show.
+function buildSequenceGlb(bytes, rows) {
+  const glb = readGlb(bytes);
+  const nodes = listOf(glb.json.nodes);
+  const read = new Map();
+  const clipOf = index => {
+    if (!read.has(index)) read.set(index, readClip(glb, index));
+    return read.get(index);
+  };
+  // Every bone any row moves gets a track that runs the whole sequence.
+  const tracks = new Map();
+  for (const row of rows) {
+    for (const [name, channel] of clipOf(row.clip).channels) {
+      if (!tracks.has(name)) {
+        tracks.set(name, { node: channel.node, path: channel.path, width: channel.width, times: [], values: [] });
+      }
+    }
+  }
+  if (!tracks.size) throw new Error('These animations move nothing, so there is no sequence to save.');
+  let start = 0;
+  let keys = 0;
+  for (const row of rows) {
+    const clip = clipOf(row.clip);
+    const end = Math.max(0, row.seconds - ROW_GAP);
+    for (const [name, track] of tracks) {
+      const put = (t, value) => {
+        // Times are stored as 32-bit floats and must keep rising.
+        const time = Math.fround(start + t);
+        const before = track.times.length ? track.times[track.times.length - 1] : -1;
+        if (!(time > before)) return;
+        if (++keys > MAX_KEYS) throw new Error('The sequence is too long to save. Shorten some rows.');
+        track.times.push(time);
+        for (const v of value) track.values.push(v);
+      };
+      const channel = clip.channels.get(name);
+      if (!channel) {
+        // This animation leaves the bone alone, so it rests.
+        const node = nodes[track.node];
+        const own = node && Array.isArray(node[track.path]) && node[track.path].length === track.width
+          && node[track.path].every(Number.isFinite) ? node[track.path] : REST[track.path];
+        put(0, own);
+        put(end, own);
+        continue;
+      }
+      if (clip.length > 0) {
+        for (let loop = 0; loop * clip.length < end; loop++) {
+          for (let i = 0; i < channel.times.length; i++) {
+            const t = loop * clip.length + channel.times[i];
+            if (t >= end) break;
+            put(t, channel.values.subarray(i * channel.width, i * channel.width + channel.width));
+          }
+        }
+        // Where the loop has got to when the row's time is up.
+        const whole = Math.floor(end / clip.length);
+        const into = end - whole * clip.length;
+        put(end, sampleChannel(channel, whole > 0 && into === 0 ? clip.length : into));
+      } else {
+        put(0, sampleChannel(channel, 0));
+        put(end, sampleChannel(channel, 0));
+      }
+    }
+    start += row.seconds;
+  }
+
+  // The new keys go after the model's own data.
+  const json = glb.json;
+  json.bufferViews = listOf(json.bufferViews);
+  json.accessors = listOf(json.accessors);
+  const parts = [glb.bin];
+  let size = glb.bin.length;
+  if (size % 4) {
+    parts.push(new Uint8Array(4 - (size % 4)));
+    size += 4 - (size % 4);
+  }
+  const add = (numbers, width, range) => {
+    const data = new DataView(new ArrayBuffer(numbers.length * 4));
+    numbers.forEach((n, i) => data.setFloat32(i * 4, n, true));
+    json.bufferViews.push({ buffer: 0, byteOffset: size, byteLength: data.byteLength });
+    json.accessors.push({
+      bufferView: json.bufferViews.length - 1,
+      componentType: 5126,
+      count: numbers.length / width,
+      type: { 1: 'SCALAR', 3: 'VEC3', 4: 'VEC4' }[width],
+      ...range,
+    });
+    parts.push(new Uint8Array(data.buffer));
+    size += data.byteLength;
+    return json.accessors.length - 1;
+  };
+  const animation = { name: 'Sequence', channels: [], samplers: [] };
+  for (const track of tracks.values()) {
+    const times = track.times;
+    const input = add(times, 1, { min: [times[0]], max: [times[times.length - 1]] });
+    const output = add(track.values, track.width, {});
+    animation.samplers.push({ input, output, interpolation: 'LINEAR' });
+    animation.channels.push({
+      sampler: animation.samplers.length - 1,
+      target: { node: track.node, path: track.path },
+    });
+  }
+  json.animations = [animation];
+  json.buffers = [{ byteLength: size }];
+
+  let text = new TextEncoder().encode(JSON.stringify(json));
+  if (text.length % 4) {
+    const padded = new Uint8Array(text.length + 4 - (text.length % 4)).fill(0x20);
+    padded.set(text);
+    text = padded;
+  }
+  const total = 12 + 8 + text.length + 8 + size;
+  if (total > 0xffffffff) throw new Error('The sequence is too long to save. Shorten some rows.');
+  const out = new Uint8Array(total);
+  const head = new DataView(out.buffer);
+  head.setUint32(0, 0x46546c67, true);
+  head.setUint32(4, 2, true);
+  head.setUint32(8, total, true);
+  head.setUint32(12, text.length, true);
+  head.setUint32(16, 0x4e4f534a, true);
+  out.set(text, 20);
+  head.setUint32(20 + text.length, size, true);
+  head.setUint32(24 + text.length, 0x004e4942, true);
+  let at = 28 + text.length;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+seqButtons.seqsave.addEventListener('click', () => {
+  if (!sequence.length) return;
+  let saved;
+  try {
+    const rows = sequence.map(row => ({ clip: row.clip, seconds: rowMs(row) / 1000 }));
+    saved = buildSequenceGlb(window.RD_GLB_BYTES, rows);
+  } catch (err) {
+    statusEl.textContent = err && err.message ? err.message : String(err);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([saved], { type: 'model/gltf-binary' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'sequence.glb';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  statusEl.textContent = 'Saved the sequence as a glb.';
+  flash(seqButtons.seqsave, 'Saved');
+});
+refreshSequenceBar();
+
+function renderList(q) {
+  q = q.trim().toLowerCase();
+  listEl.textContent = '';
+  let shown = 0;
+  clips.forEach((clip, i) => {
+    if (q && !clip.name.toLowerCase().includes(q)) return;
+    shown++;
+    const li = document.createElement('li');
+    if (i === current) li.className = 'on';
+    const name = document.createElement('span');
+    name.textContent = clip.name;
+    li.appendChild(name);
+    li.addEventListener('click', () => playClip(i));
+    // A double click sends it straight to the sequence.
+    li.addEventListener('dblclick', () => seqButtons.seqadd.click());
+    listEl.appendChild(li);
+  });
+  emptyEl.hidden = shown !== 0;
+  refreshSequenceBar();
+}
+
+searchEl.addEventListener('input', () => renderList(searchEl.value));
+searchEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const first = listEl.querySelector('li');
+    if (first) first.click();
+  }
+});
+
+new GLTFLoader().load(GLB_URL, gltf => {
+  const root = gltf.scene;
+  root.traverse(node => {
+    if (node.geometry) smoothNormals(node.geometry);
+    const list = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
+    for (const material of list) {
+      // The loader flat-shades a mesh that came without normals.
+      if (material.flatShading) { material.flatShading = false; material.needsUpdate = true; }
+    }
+    if (Array.isArray(node.material)) node.material = node.material.map(glowMaterial);
+    else if (node.material) node.material = glowMaterial(node.material);
+  });
+  scene.add(root);
+  clips = gltf.animations || [];
+  if (clips.length) {
+    mixer = new THREE.AnimationMixer(root);
+    playClip(0);
+    mixer.update(0);
+    statusEl.textContent = clips.length + ' animation' + (clips.length === 1 ? '' : 's') + '. Drag to orbit, scroll to zoom.';
+  } else {
+    statusEl.textContent = 'No animations in this model. Drag to orbit, scroll to zoom.';
+    panelsEl.style.display = 'none';
+    resize();
+  }
+  frameModel(root);
+  renderList('');
+}, xhr => {
+  if (xhr.total) statusEl.textContent = 'Loading ' + Math.round(xhr.loaded / xhr.total * 100) + '%.';
+}, err => {
+  fail('Could not load the model: ' + (err && err.message ? err.message : err));
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (mixer) mixer.update(stepSequence(clock.getDelta()));
+  placeCamera();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

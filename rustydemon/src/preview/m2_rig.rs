@@ -162,7 +162,7 @@ pub fn animations(m2: &M2Lite, clips: &[Clip]) -> Vec<gltf::Animation> {
         }
         if !channels.is_empty() {
             out.push(gltf::Animation {
-                name: clip.sequence.name(),
+                name: super::m2_anim_names::anim_label(clip.sequence.id, clip.sequence.variation),
                 channels,
             });
         }

@@ -54,6 +54,10 @@ pub mod grp_format;
 pub mod item_sets;
 pub mod m2;
 pub mod m2_anim;
+pub mod m2_anim_names;
+mod m2_anim_names_table;
+#[cfg(test)]
+mod m2_anim_names_tests;
 #[cfg(test)]
 mod m2_anim_tests;
 pub mod m2_lite;
@@ -88,6 +92,9 @@ mod unreal_tex_tests;
 pub mod vid;
 #[cfg(test)]
 mod viewers_tests;
+pub mod web_page;
+#[cfg(test)]
+mod web_page_tests;
 
 use std::sync::Arc;
 
@@ -526,22 +533,65 @@ fn obj_corners(tri: &[u32; 3]) -> [u64; 3] {
     tri.map(|i| u64::from(i).saturating_add(1))
 }
 
+/// A file name that is safe to join onto an export folder: a single path
+/// component that cannot climb out of it. Returns the name unchanged when
+/// it is an ordinary leaf, or `None` for anything that carries a
+/// separator, a `..`, a root or drive prefix, a control byte, or is empty
+/// or a bare `.`. Every name an export writes beside its main file goes
+/// through this, so a path that came out of a hostile model (an M2 stores
+/// texture names as strings) can never steer where bytes land.
+///
+/// This guards the *name*, not the *resolved path*. It proves the leaf
+/// holds no escape (no `..`, no separator, no root or drive), so the join
+/// stays in the chosen folder on a normal filesystem. It does not follow
+/// symlinks: if the export folder already holds a symlink whose name
+/// matches a leaf we write, the write follows the link to wherever it
+/// points, which a clean name cannot reveal. The export folder is the
+/// user's own pick and the names are ours, so that route is not reachable
+/// from a model's bytes; resolving the path before writing would be needed
+/// to close it, and is the caller's job, not this check's.
+pub fn safe_leaf(name: &str) -> Option<String> {
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    // Separators of either platform, drive colons, and control bytes.
+    if name
+        .bytes()
+        .any(|b| b == b'/' || b == b'\\' || b == b':' || b < 0x20)
+    {
+        return None;
+    }
+    // Defence in depth: whatever the OS would read it as must still be the
+    // one normal component we think it is.
+    let mut parts = std::path::Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(only)), None) if only == name => Some(name.to_owned()),
+        _ => None,
+    }
+}
+
 /// Encode a `Mesh3dCpu` as OBJ + MTL + texture PNGs.
 ///
-/// Writes the MTL and texture PNGs as siblings of `obj_path`. Returns
-/// the OBJ file bytes (the caller writes those to `obj_path`).
+/// Writes the MTL and texture PNGs as siblings of `obj_path`. Returns the
+/// OBJ file bytes (the caller writes those to `obj_path`).
 pub fn encode_obj_with_materials(
     mesh: &Mesh3dCpu,
     obj_path: &std::path::Path,
 ) -> Result<Vec<u8>, String> {
     use std::fmt::Write;
 
-    let stem = obj_path
+    let raw_stem = obj_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("model");
+    // The stem is the user's own from the save dialog, but every leaf this
+    // writes beside the OBJ still goes through `safe_leaf`, so no name can
+    // climb out of the export folder.
+    let stem = safe_leaf(raw_stem).unwrap_or_else(|| "model".to_owned());
+    let stem = stem.as_str();
     let parent = obj_path.parent().unwrap_or(std::path::Path::new("."));
-    let mtl_name = format!("{stem}.mtl");
+    let mtl_name =
+        safe_leaf(&format!("{stem}.mtl")).ok_or_else(|| "unsafe material file name".to_owned())?;
 
     // ── Write texture PNGs and build the MTL ─────────────────────────
     let mut mtl = String::new();
@@ -555,7 +605,8 @@ pub fn encode_obj_with_materials(
         });
         let _ = writeln!(mtl, "\nnewmtl {mat_name}");
         if let Some(rgba) = &mat.rgba {
-            let tex_name = format!("{stem}_tex{i}.png");
+            let tex_name = safe_leaf(&format!("{stem}_tex{i}.png"))
+                .ok_or_else(|| format!("unsafe texture file name for material {i}"))?;
             let tex_path = parent.join(&tex_name);
             let png = encode_png(rgba, mat.width, mat.height)
                 .map_err(|e| format!("texture {i} PNG encode: {e}"))?;
@@ -664,5 +715,54 @@ mod batch_bounds_tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let obj = String::from_utf8(got.unwrap()).unwrap();
         assert!(!obj.contains("\nf "), "{obj}");
+    }
+}
+
+#[cfg(test)]
+mod safe_leaf_tests {
+    use super::safe_leaf;
+
+    #[test]
+    fn a_plain_name_is_kept() {
+        assert_eq!(
+            safe_leaf("arthas_tex0.png").as_deref(),
+            Some("arthas_tex0.png")
+        );
+        assert_eq!(safe_leaf("model.mtl").as_deref(), Some("model.mtl"));
+    }
+
+    #[test]
+    fn a_name_that_climbs_out_is_refused() {
+        assert_eq!(safe_leaf("../evil.png"), None);
+        assert_eq!(safe_leaf("..\\evil.png"), None);
+        assert_eq!(safe_leaf("a/../../evil.png"), None);
+        assert_eq!(safe_leaf(".."), None);
+    }
+
+    #[test]
+    fn a_name_with_a_separator_is_refused() {
+        assert_eq!(safe_leaf("sub/tex.png"), None);
+        assert_eq!(safe_leaf("sub\\tex.png"), None);
+        assert_eq!(safe_leaf("dir/"), None);
+    }
+
+    #[test]
+    fn an_absolute_or_drive_rooted_name_is_refused() {
+        assert_eq!(safe_leaf("/etc/passwd"), None);
+        assert_eq!(safe_leaf("\\\\server\\share\\x"), None);
+        assert_eq!(safe_leaf("C:\\Windows\\x.png"), None);
+        assert_eq!(safe_leaf("C:x.png"), None);
+    }
+
+    #[test]
+    fn an_empty_or_dot_name_is_refused() {
+        assert_eq!(safe_leaf(""), None);
+        assert_eq!(safe_leaf("."), None);
+    }
+
+    #[test]
+    fn a_name_with_a_control_or_null_byte_is_refused() {
+        assert_eq!(safe_leaf("tex\0.png"), None);
+        assert_eq!(safe_leaf("tex\n.png"), None);
     }
 }
