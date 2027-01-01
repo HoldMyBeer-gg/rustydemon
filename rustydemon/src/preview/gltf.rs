@@ -363,8 +363,10 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
                 format!("{name}{suffix}")
             };
             material_of.push((name.as_str(), way));
+            // Two-sided: WoW draws cloth, hair and capes from both faces,
+            // so without this a robe's back is culled and shows through.
             materials.push(format!(
-                "{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{image}}},\"metallicFactor\":0,\"roughnessFactor\":0.9}}{said}}}",
+                "{{\"name\":{},\"doubleSided\":true,\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{image}}},\"metallicFactor\":0,\"roughnessFactor\":0.9}}{said}}}",
                 quote(&named)
             ));
         }

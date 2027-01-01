@@ -92,6 +92,25 @@ fn a_see_through_part_says_so_in_its_material() {
 }
 
 #[test]
+fn every_material_is_two_sided() {
+    use super::Blend;
+    // WoW draws cloth, hair and capes from both sides; without this the
+    // back of a robe is culled and you see through it from the front.
+    for blend in [Blend::Opaque, Blend::Alpha, Blend::AlphaKey, Blend::Add] {
+        let m = Model {
+            parts: vec![blended("cloth", blend)],
+            textures: vec![("cloth".into(), vec![0x89, b'P', b'N', b'G'])],
+            ..Default::default()
+        };
+        let j = json(&to_glb(&m));
+        assert!(
+            materials(&j).contains("\"doubleSided\":true"),
+            "{blend:?} {j}"
+        );
+    }
+}
+
+#[test]
 fn a_texture_drawn_two_ways_gets_a_material_for_each() {
     use super::Blend;
     let m = Model {
