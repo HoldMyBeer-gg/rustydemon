@@ -156,6 +156,23 @@ fn an_empty_model_still_makes_a_page() {
     assert!(html.contains("id=\"rd-boot\""));
 }
 
+#[test]
+fn the_page_can_say_a_recording_will_not_be_clear() {
+    // Safari and Firefox film black where Chrome leaves the background
+    // out, so the page asks the browser and renames the tick box. The
+    // asking needs a browser; this holds the words and the parts in place.
+    let html = page(b"glTF");
+    assert!(html.contains("<span id=\"seqcleartext\">Clear background</span>"));
+    assert!(html.contains("'Black background'"));
+    assert!(html.contains("async function recordingKeepsClear()"));
+    // It films with the type the real recording uses, or it answers for
+    // a different recorder.
+    let check = &html[html
+        .find("async function recordingKeepsClear()")
+        .expect("the check")..];
+    assert!(check[..check.find("\n}\n").expect("its end")].contains("mimeType: videoType"));
+}
+
 fn glb_action(result: Result<Vec<u8>, String>) -> ExportAction {
     ExportAction {
         label: "Export As glTF (rigged)",

@@ -87,7 +87,7 @@
       <button id="seqview" title="Remember the view as it is now for the chosen row. Playback glides from each row's view to the next.">Set view</button>
       <button id="seqrec" title="Play the sequence once and save it as a video">Record</button>
       <button id="seqsave" title="Save the model with the sequence as its one animation, for Blender and other tools. The views are not part of it.">Save glb</button>
-      <label id="seqclearlabel" title="Record with nothing behind the model, for laying over other footage. Not every browser or player keeps it."><input id="seqclear" type="checkbox"> Clear background</label>
+      <label id="seqclearlabel" title="Record with nothing behind the model, for laying over other footage. Not every browser or player keeps it."><input id="seqclear" type="checkbox"> <span id="seqcleartext">Clear background</span></label>
       <span id="seqtotal"></span>
     </div>
   </div>
@@ -510,6 +510,67 @@ const VIDEO_TYPES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/we
 const videoType = typeof MediaRecorder === 'undefined' ? undefined
   : VIDEO_TYPES.find(type => MediaRecorder.isTypeSupported(type));
 const canRecord = videoType !== undefined && typeof renderer.domElement.captureStream === 'function';
+
+// Not every browser keeps a clear background in a recording: Chrome does,
+// Safari and Firefox film black where the picture is empty. So the page
+// asks this one, by filming a small canvas that is empty at its corner
+// and looking at what plays back.
+async function recordingKeepsClear() {
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  const size = 64;
+  const card = document.createElement('canvas');
+  card.width = card.height = size;
+  const pen = card.getContext('2d');
+  const stream = card.captureStream(30);
+  const film = new MediaRecorder(stream, { mimeType: videoType });
+  const chunks = [];
+  film.addEventListener('dataavailable', e => { if (e.data.size) chunks.push(e.data); });
+  const stopped = new Promise(done => film.addEventListener('stop', done));
+  film.start();
+  // A canvas sends a frame only when it is drawn on, so a dot moves in
+  // the middle while the corners stay empty.
+  for (let i = 0; i < 20; i++) {
+    pen.clearRect(0, 0, size, size);
+    pen.fillStyle = '#ffffff';
+    pen.fillRect(24 + (i % 8), 28, 8, 8);
+    await wait(30);
+  }
+  film.stop();
+  await stopped;
+  stream.getTracks().forEach(track => track.stop());
+  if (!chunks.length) return undefined;
+
+  const url = URL.createObjectURL(new Blob(chunks, { type: videoType }));
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.loop = true;
+  video.src = url;
+  try {
+    await Promise.race([video.play(), wait(3000)]);
+    for (let i = 0; i < 40 && !(video.videoWidth && video.currentTime > 0); i++) await wait(50);
+    if (!video.videoWidth || video.currentTime <= 0) return undefined;
+    const seen = document.createElement('canvas');
+    seen.width = video.videoWidth;
+    seen.height = video.videoHeight;
+    const look = seen.getContext('2d');
+    look.drawImage(video, 0, 0);
+    return look.getImageData(2, 2, 1, 1).data[3] === 0;
+  } finally {
+    video.pause();
+    URL.revokeObjectURL(url);
+  }
+}
+if (canRecord) {
+  // No answer (the browser would not film or play the card) leaves the
+  // box as it is: its tooltip already says not every browser keeps it.
+  recordingKeepsClear().catch(() => undefined).then(keeps => {
+    if (keeps !== false) return;
+    document.getElementById('seqcleartext').textContent = 'Black background';
+    document.getElementById('seqclearlabel').title =
+      'This browser cannot leave the background out of a recording. Ticked, it films the background black in place of the page colour.';
+  });
+}
 function finishRecording() {
   if (!recorder) return;
   const done = recorder;
