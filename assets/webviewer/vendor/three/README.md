@@ -11,13 +11,16 @@ with no network and no build step.
 
 The registry tarball was checksum-verified before these files were taken
 from it. This is the integrity anchor: it proves the bytes here are the
-published release, against a source outside any one exported folder. The
+published release, against a source outside any one exported page. The
 export itself ships these bytes with nothing that tries to certify them
-from inside, since any self-check a shared folder carries can be edited
-along with the file it guards.
+from inside, since any self-check a shared page carries can be edited
+along with the bytes it guards.
 
-The layout mirrors three.js's own (`build/`, `examples/jsm/`), so the
-relative imports inside these files resolve without editing them.
+The layout mirrors three.js's own (`build/`, `examples/jsm/`). The files
+are not edited here. An exported page carries them inside itself as
+base64 (see `rustydemon/src/preview/web_page.rs`), and its boot script
+loads them as in-memory modules, giving the relative imports between
+them names in the page's import map.
 
 ## Files and their SHA-256
 
@@ -30,7 +33,8 @@ relative imports inside these files resolve without editing them.
 `three.module.js` re-exports `three.core.js`, which holds the engine.
 `GLTFLoader.js` imports `BufferGeometryUtils.js` and `SkeletonUtils.js`;
 all resolve `three` through the page's import map. None of the five fetch
-anything over the network.
+anything over the network. A test fails if an update adds a relative
+import the page does not name.
 
 ## Updating
 

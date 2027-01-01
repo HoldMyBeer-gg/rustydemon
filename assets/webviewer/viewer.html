@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model viewer</title>
-<link rel="icon" type="image/png" href="icon.png">
+<link rel="icon" type="image/png" href="data:image/png;base64,RD_ICON_BASE64">
 <style>
   :root { color-scheme: dark; }
   html, body { margin: 0; height: 100%; background: #14161c; color: #e7e9ee;
@@ -42,19 +42,40 @@
 <div id="status">Loading.</div>
 <div id="err"></div>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "./vendor/three/build/three.module.js",
-    "three/addons/": "./vendor/three/examples/jsm/"
+<!--RD:PAYLOAD-->
+<script id="rd-boot">
+// This page opens from disk, where a browser will not fetch a file that
+// sits beside it. So the three.js modules and the model are in the page,
+// as base64 in the elements above, and this hands them to the browser as
+// in-memory files before the module below asks for them.
+(() => {
+  const bytes = el => Uint8Array.from(atob(el.textContent.trim()), c => c.charCodeAt(0));
+  // In memory "./" and "../" lead nowhere, so the imports between the
+  // three.js files go by name through the import map instead.
+  const rename = [
+    ["'./three.core.js'", 'rd:core'],
+    ["'../utils/BufferGeometryUtils.js'", 'rd:bgu'],
+    ["'../utils/SkeletonUtils.js'", 'rd:skel'],
+  ];
+  const imports = {};
+  for (const el of document.querySelectorAll('script.rd-mod')) {
+    let source = new TextDecoder().decode(bytes(el));
+    for (const [from, to] of rename) source = source.split(from).join("'" + to + "'");
+    imports[el.dataset.name] = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   }
-}
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports });
+  document.head.appendChild(map);
+  const glb = new Blob([bytes(document.getElementById('rd-glb'))], { type: 'model/gltf-binary' });
+  window.RD_GLB_URL = URL.createObjectURL(glb);
+})();
 </script>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-const GLB_URL = 'model.glb';
+const GLB_URL = window.RD_GLB_URL;
 
 const stage = document.getElementById('stage');
 const statusEl = document.getElementById('status');
@@ -131,6 +152,49 @@ function frameModel(root) {
   camera.updateProjectionMatrix();
 }
 
+// The export carries no normals, on purpose: a flat import shows how a
+// model is built. Here it should look as it does in game, so each vertex
+// gets the average of the faces around it. Vertices at the same place
+// share one, or every texture seam would show as a crease.
+function smoothNormals(geometry) {
+  const pos = geometry.attributes.position;
+  if (!pos || geometry.attributes.normal) return;
+  const index = geometry.index;
+  const corners = index ? index.count : pos.count;
+  const keys = new Array(pos.count);
+  const sums = new Map();
+  for (let i = 0; i < pos.count; i++) {
+    const key = pos.getX(i) + ',' + pos.getY(i) + ',' + pos.getZ(i);
+    keys[i] = key;
+    if (!sums.has(key)) sums.set(key, new THREE.Vector3());
+  }
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let f = 0; f + 2 < corners; f += 3) {
+    const ia = index ? index.getX(f) : f;
+    const ib = index ? index.getX(f + 1) : f + 1;
+    const ic = index ? index.getX(f + 2) : f + 2;
+    if (ia >= pos.count || ib >= pos.count || ic >= pos.count) continue;
+    a.fromBufferAttribute(pos, ia);
+    b.fromBufferAttribute(pos, ib).sub(a);
+    c.fromBufferAttribute(pos, ic).sub(a);
+    // The cross product is as long as the face is large, so big faces
+    // count for more.
+    b.cross(c);
+    if (!Number.isFinite(b.lengthSq())) continue;
+    sums.get(keys[ia]).add(b);
+    sums.get(keys[ib]).add(b);
+    sums.get(keys[ic]).add(b);
+  }
+  const normals = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const n = sums.get(keys[i]);
+    const len = n.length();
+    if (len > 0) normals.set([n.x / len, n.y / len, n.z / len], i * 3);
+    else normals.set([0, 1, 0], i * 3);
+  }
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+}
+
 // glTF cannot say "add this to what is behind" or "multiply it", so the
 // export names those in the material's extras, which the loader hands
 // over as userData. Without this a glow draws as a solid square. A glow
@@ -198,6 +262,12 @@ searchEl.addEventListener('keydown', e => {
 new GLTFLoader().load(GLB_URL, gltf => {
   const root = gltf.scene;
   root.traverse(node => {
+    if (node.geometry) smoothNormals(node.geometry);
+    const list = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
+    for (const material of list) {
+      // The loader flat-shades a mesh that came without normals.
+      if (material.flatShading) { material.flatShading = false; material.needsUpdate = true; }
+    }
     if (Array.isArray(node.material)) node.material = node.material.map(glowMaterial);
     else if (node.material) node.material = glowMaterial(node.material);
   });
@@ -216,7 +286,7 @@ new GLTFLoader().load(GLB_URL, gltf => {
 }, xhr => {
   if (xhr.total) statusEl.textContent = 'Loading ' + Math.round(xhr.loaded / xhr.total * 100) + '%.';
 }, err => {
-  fail('Could not load model.glb: ' + (err && err.message ? err.message : err));
+  fail('Could not load the model: ' + (err && err.message ? err.message : err));
 });
 
 function animate() {

@@ -592,6 +592,11 @@ impl PreviewPlugin for M2Preview {
                 Ok(super::gltf::to_glb(&model))
             }),
         });
+        // The same model as one page that opens in a browser.
+        if let Some(glb) = out.extra_exports.last() {
+            let page = super::web_page::action(glb);
+            out.extra_exports.push(page);
+        }
 
         let batch_count = mesh.batches.len();
         out.mesh3d = Some(mesh);

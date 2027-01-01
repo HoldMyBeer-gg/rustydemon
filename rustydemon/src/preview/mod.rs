@@ -92,6 +92,9 @@ mod unreal_tex_tests;
 pub mod vid;
 #[cfg(test)]
 mod viewers_tests;
+pub mod web_page;
+#[cfg(test)]
+mod web_page_tests;
 
 use std::sync::Arc;
 
