@@ -11,6 +11,7 @@ pub mod install;
 #[cfg(test)]
 mod locales_tests;
 pub mod mndx;
+mod mndx_packages;
 pub mod mpk;
 pub mod myp;
 pub mod s1;

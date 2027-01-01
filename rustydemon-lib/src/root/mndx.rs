@@ -1596,6 +1596,10 @@ impl MndxRootHandler {
             package_locales.insert(*idx, locale);
         }
 
+        // Every file is matched against the packages, so they are
+        // indexed once and not tried one by one for each file.
+        let package_tree = super::mndx_packages::Packages::new(&packages);
+
         // ── Enumerate all files from MAR[2] and resolve CKeys ───────────
         let all_files = mar_files[2].enumerate_all_files()?;
         let mut entries_by_hash: HashMap<u64, Vec<RootEntry>> = HashMap::new();
@@ -1616,7 +1620,7 @@ impl MndxRootHandler {
             file_paths.insert(hash, file_path.clone());
 
             // Find the longest-matching package
-            let pkg_key = match find_mndx_package(file_path, &packages) {
+            let pkg_key = match package_tree.of(file_path) {
                 Some(k) => k,
                 None => {
                     n_no_pkg += 1;
@@ -1746,25 +1750,6 @@ impl RootHandler for MndxRootHandler {
 }
 
 // ── Package locale detection ─────────────────────────────────────────────────
-
-/// Find the longest-matching package for a file path.
-fn find_mndx_package(file_path: &str, packages: &HashMap<i32, String>) -> Option<i32> {
-    let mut best_key = None;
-    let mut best_len = 0;
-
-    for (&key, pkg_path) in packages {
-        let pkg_len = pkg_path.len();
-        if pkg_len < file_path.len()
-            && pkg_len > best_len
-            && file_path.as_bytes().starts_with(pkg_path.as_bytes())
-        {
-            best_key = Some(key);
-            best_len = pkg_len;
-        }
-    }
-
-    best_key
-}
 
 /// `file_path` with `pkg_path` and the separator after it taken off, or
 /// `None` when nothing is left or the cut would split a character.
@@ -1959,8 +1944,6 @@ mod tests {
 
     #[test]
     fn names_with_wide_characters_are_compared_by_bytes() {
-        let packages = HashMap::from([(1, "a".to_string())]);
-        assert_eq!(find_mndx_package("\u{e9}abc", &packages), None);
         assert_eq!(
             detect_package_locale("\u{fffd}abc.sc2data"),
             LocaleFlags::ALL
