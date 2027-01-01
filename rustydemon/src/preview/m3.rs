@@ -13,8 +13,12 @@
 //! REGN     a run of vertices and a run of face indices; the indices
 //!          count from the region's first vertex
 //! BAT_     which region is drawn with which material reference
-//! MATM     material reference: kind and number; kind 1 is MAT_
+//! MATM     material reference: kind and number; kind 1 is MAT_, kind 3
+//!          is CMP_
 //! MAT_     standard material; its first layer is the colour texture
+//! CMP_     layered material: a name and its layers
+//! CMS_     one layer of a layered material: a material reference's
+//!          number, and how strongly it shows
 //! LAYR     a layer; holds the texture path
 //! BONE     name, parent, rest translation, rotation and scale
 //! ```
@@ -402,6 +406,74 @@ fn materials(file: &File) -> Result<Vec<Material>, String> {
         .collect()
 }
 
+/// Kind of a material reference: a standard material.
+const KIND_STANDARD: u32 = 1;
+/// Kind of a material reference: a material of layers.
+const KIND_LAYERED: u32 = 3;
+/// Bytes of a layered material of version 2: its name, a number, and
+/// the reference to its layers at 16.
+const LAYERED_SIZE: usize = 28;
+/// Bytes of one layer: the number of a material reference, then how
+/// strongly the layer shows.
+const LAYER_SIZE: usize = 24;
+
+/// The standard material a material reference names, if that is its kind
+/// and the file has the material.
+fn standard(references: &[u8], materials: &[Material], number: usize) -> Option<usize> {
+    let reference = references.as_chunks::<8>().0.get(number)?.as_slice();
+    if u32_at(reference, 0) != Ok(KIND_STANDARD) {
+        return None;
+    }
+    let material = u32_at(reference, 4).ok()? as usize;
+    (material < materials.len()).then_some(material)
+}
+
+/// The material a part drawn with reference `number` is painted with.
+///
+/// A standard material is itself.  A layered one is its first layer that
+/// is a standard material with a colour texture, or failing that its
+/// first layer that is a standard material.  A layer is never followed
+/// into another layered material, and any other kind is not painted.
+fn painted_with(
+    file: &File,
+    references: &[u8],
+    materials: &[Material],
+    number: usize,
+) -> Option<usize> {
+    if let Some(material) = standard(references, materials, number) {
+        return Some(material);
+    }
+    let reference = references.as_chunks::<8>().0.get(number)?.as_slice();
+    if u32_at(reference, 0) != Ok(KIND_LAYERED) {
+        return None;
+    }
+    let which = u32_at(reference, 4).ok()? as usize;
+    let all = file.first("CMP_")?;
+    let layered = file
+        .versioned(all, "CMP_", |version| {
+            (version == 2).then_some(LAYERED_SIZE)
+        })
+        .ok()??;
+    let entry = layered.bytes.as_chunks::<LAYERED_SIZE>().0.get(which)?;
+    let layers = file
+        .chunk(ref_at(entry, 16).ok()?, "CMS_", LAYER_SIZE)
+        .ok()??;
+    let mut plain = None;
+    for layer in layers.bytes.as_chunks::<LAYER_SIZE>().0 {
+        let Some(material) = u32_at(layer, 0)
+            .ok()
+            .and_then(|number| standard(references, materials, number as usize))
+        else {
+            continue;
+        };
+        if materials.get(material).is_some_and(|m| m.diffuse.is_some()) {
+            return Some(material);
+        }
+        plain = plain.or(Some(material));
+    }
+    plain
+}
+
 fn bones(file: &File, r: Ref) -> Result<Vec<Bone>, String> {
     let Some(chunk) = file.chunk(r, "BONE", 160)? else {
         return Ok(Vec::new());
@@ -774,17 +846,12 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
                 }
                 indices.push((region.first_vertex + corner) as u32);
             }
-            // Kind 1 is a standard material; the others are not drawn
-            // with a colour texture here.
-            let material = material_refs
-                .as_chunks::<8>()
-                .0
-                .get(u16_at(batch, 10)? as usize)
-                .map(<[u8; 8]>::as_slice)
-                .filter(|m| u32_at(m, 0) == Ok(1))
-                .and_then(|m| u32_at(m, 4).ok())
-                .map(|n| n as usize)
-                .filter(|&n| n < materials.len());
+            let material = painted_with(
+                &file,
+                material_refs,
+                &materials,
+                u16_at(batch, 10)? as usize,
+            );
             parts.push(Part {
                 first_index,
                 index_count: indices.len() as u32 - first_index,

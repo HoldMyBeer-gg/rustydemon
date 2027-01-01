@@ -689,3 +689,99 @@ fn sequences_whose_groups_repeat_one_collection_stop_soon() {
     assert!(took.as_secs() < 5, "{took:?}");
     let _ = got;
 }
+
+/// [`two_region_chunks`] with two standard materials, the first textured
+/// and the second not, and one layered material the second part is drawn
+/// with.  `references` are the model's material references as kind and
+/// number; the layered material's layers name entries of them.
+fn layered_chunks(references: &[(u32, u32)], layers: &[u32], claimed: u32) -> Vec<Chunk> {
+    let mut chunks = two_region_chunks(3);
+    let mut matm = Vec::new();
+    for (kind, number) in references {
+        matm.extend_from_slice(&kind.to_le_bytes());
+        matm.extend_from_slice(&number.to_le_bytes());
+    }
+    chunks[7] = ("MATM", 0, references.len() as u32, matm);
+    // A second standard material with a name and no layer.
+    let mut second = vec![0u8; 268];
+    put(&mut second, 0, &rf(5, 9 + 1));
+    chunks[8].2 = 2;
+    chunks[8].3.extend(second);
+    // The second part is drawn with the last reference.
+    let mut batches = batch(0, 0);
+    batches.extend(batch(1, references.len() as u16 - 1));
+    chunks[6] = ("BAT_", 1, 2, batches);
+
+    let mut composite = vec![0u8; 28];
+    put(&mut composite, 0, &rf(5, 9 + 1));
+    put(&mut composite, 16, &rf(claimed, 17));
+    chunks.push(("CMP_", 2, 1, composite)); // 16
+    let mut sections = Vec::new();
+    for layer in layers {
+        let mut section = vec![0u8; 24];
+        put(&mut section, 0, &layer.to_le_bytes());
+        sections.extend(section);
+    }
+    chunks.push(("CMS_", 0, layers.len() as u32, sections)); // 17
+    chunks
+}
+
+fn layered(references: &[(u32, u32)], layers: &[u32]) -> Option<usize> {
+    let chunks = layered_chunks(references, layers, layers.len() as u32);
+    parse(&file(&chunks)).unwrap().parts[1].material
+}
+
+#[test]
+fn a_part_with_a_layered_material_is_painted_with_its_first_textured_layer() {
+    // References: the textured material, the plain one, the layered one.
+    let references = [(1, 0), (1, 1), (3, 0)];
+    assert_eq!(layered(&references, &[0]), Some(0));
+    assert_eq!(layered(&references, &[0, 1]), Some(0));
+    // An untextured layer on top is passed over for the one under it.
+    assert_eq!(layered(&references, &[1, 0]), Some(0));
+    // With no textured layer the first is still the part's material.
+    assert_eq!(layered(&references, &[1]), Some(1));
+    // The first part still has its plain material.
+    let chunks = layered_chunks(&references, &[0], 1);
+    assert_eq!(parse(&file(&chunks)).unwrap().parts[0].material, Some(0));
+}
+
+#[test]
+fn a_layered_material_that_cannot_be_followed_leaves_its_part_unpainted() {
+    let references = [(1, 0), (1, 1), (3, 0)];
+    // No layers at all.
+    assert_eq!(layered(&references, &[]), None);
+    // A layer that is the layered material itself, or another of its kind.
+    assert_eq!(layered(&references, &[2]), None);
+    assert_eq!(layered(&[(1, 0), (3, 0), (3, 0)], &[1, 2]), None);
+    // A layer past the references, and one of a material past the materials.
+    assert_eq!(layered(&references, &[3]), None);
+    assert_eq!(layered(&references, &[u32::MAX]), None);
+    assert_eq!(layered(&[(1, 9), (1, 1), (3, 0)], &[0]), None);
+    // A layer of a kind that is neither.
+    assert_eq!(layered(&[(7, 0), (1, 1), (3, 0)], &[0]), None);
+    // A layered material past the ones the file has.
+    assert_eq!(layered(&[(1, 0), (1, 1), (3, 5)], &[0]), None);
+    assert_eq!(layered(&[(1, 0), (1, 1), (3, u32::MAX)], &[0]), None);
+    // A bad layer is passed over for a good one after it.
+    assert_eq!(layered(&references, &[2, 9, 0]), Some(0));
+}
+
+#[test]
+fn a_layered_material_claiming_more_layers_than_the_file_has_is_not_followed() {
+    let references = [(1, 0), (1, 1), (3, 0)];
+    for claimed in [2, 1_000, u32::MAX] {
+        let chunks = layered_chunks(&references, &[0], claimed);
+        let model = parse(&file(&chunks)).unwrap();
+        assert_eq!(model.parts[1].material, None, "{claimed} layers claimed");
+    }
+    // A version of the layered material this does not know.
+    let mut chunks = layered_chunks(&references, &[0], 1);
+    chunks[15].1 = 99;
+    assert_eq!(parse(&file(&chunks)).unwrap().parts[1].material, None);
+    // Its layers cut short.
+    let mut chunks = layered_chunks(&references, &[0], 1);
+    chunks[16].3.truncate(10);
+    let cut = file(&chunks);
+    let _ = parse(&cut);
+}
