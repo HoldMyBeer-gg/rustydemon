@@ -11,10 +11,34 @@
     font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; }
   canvas { display: block; }
-  #panel { position: fixed; top: 12px; left: 12px; width: 260px;
-    background: rgba(26,29,37,.92); border: 1px solid #333846; border-radius: 10px;
-    padding: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
-  #panel h1 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: #aab0be; }
+  #panels { position: fixed; top: 12px; left: 12px; display: flex; gap: 8px;
+    align-items: flex-start; }
+  .panel { background: rgba(26,29,37,.92); border: 1px solid #333846; border-radius: 10px;
+    padding: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.4); box-sizing: border-box; }
+  .panel h1 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: #aab0be; }
+  #panel { width: 260px; }
+  #seq { width: 360px; }
+  #moves { display: flex; flex-direction: column; gap: 6px; padding-top: 80px; }
+  button { font: inherit; color: #e7e9ee; background: #262b39; border: 1px solid #3a4152;
+    border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #2f3547; }
+  button:disabled { opacity: .4; cursor: default; }
+  #seqlist { list-style: none; margin: 0; padding: 0; height: 46vh; overflow-y: auto;
+    border: 1px solid #333846; border-radius: 7px; background: #10121a80; }
+  #seqlist li { padding: 5px 8px; display: flex; align-items: center; gap: 6px;
+    cursor: pointer; border-radius: 6px; }
+  #seqlist li.sel { background: #5b7cff2e; color: #cdd6ff; }
+  #seqlist li.playing { box-shadow: inset 3px 0 0 #6fe08a; }
+  #seqlist li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  #seqlist li input[type=number] { width: 64px; padding: 3px 5px; border-radius: 5px;
+    border: 1px solid #3a4152; background: #10121a; color: #e7e9ee; }
+  #seqlist li label { color: #aab0be; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  #seqempty { color: #6b7280; padding: 8px 9px; }
+  #seqbar { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  #seqclearlabel { color: #aab0be; font-size: 12px; cursor: pointer; }
+  #seqtotal { margin-left: auto; color: #6b7280; font-size: 12px;
+    font-variant-numeric: tabular-nums; }
   #search { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 7px;
     border: 1px solid #3a4152; background: #10121a; color: #e7e9ee; outline: none; }
   #search:focus { border-color: #5b7cff; }
@@ -33,11 +57,31 @@
 </head>
 <body>
 <div id="stage"></div>
-<div id="panel">
-  <h1>Animations</h1>
-  <input id="search" type="text" placeholder="Search, e.g. run, dance" autocomplete="off" spellcheck="false">
-  <ul id="list"></ul>
-  <div id="empty" hidden>No animation matches.</div>
+<div id="panels">
+  <div id="panel" class="panel">
+    <h1>Animations</h1>
+    <input id="search" type="text" placeholder="Search, e.g. run, dance" autocomplete="off" spellcheck="false">
+    <ul id="list"></ul>
+    <div id="empty" hidden>No animation matches.</div>
+  </div>
+  <div id="moves">
+    <button id="seqadd" title="Add the chosen animation to the sequence" aria-label="Add to sequence">&rarr;</button>
+    <button id="seqdel" title="Take the chosen row out of the sequence" aria-label="Remove from sequence">&larr;</button>
+    <button id="sequp" title="Move the chosen row up" aria-label="Move up">&uarr;</button>
+    <button id="seqdown" title="Move the chosen row down" aria-label="Move down">&darr;</button>
+  </div>
+  <div id="seq" class="panel">
+    <h1>Sequence</h1>
+    <ul id="seqlist"><li id="seqempty">Pick an animation and press &rarr; to add it.</li></ul>
+    <div id="seqbar">
+      <button id="seqplay">Play</button>
+      <button id="seqstop">Stop</button>
+      <button id="seqview" title="Remember the view as it is now for the chosen row. Playback glides from each row's view to the next.">Set view</button>
+      <button id="seqrec" title="Play the sequence once and save it as a video">Record</button>
+      <label id="seqclearlabel" title="Record with nothing behind the model, for laying over other footage. Not every browser or player keeps it."><input id="seqclear" type="checkbox"> Clear background</label>
+      <span id="seqtotal"></span>
+    </div>
+  </div>
 </div>
 <div id="status">Loading.</div>
 <div id="err"></div>
@@ -90,12 +134,14 @@ function fail(msg) {
   statusEl.textContent = '';
 }
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+// Alpha, so a recording can leave the background out.
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x14161c);
+const BACKGROUND = new THREE.Color(0x14161c);
+scene.background = BACKGROUND;
 
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 5000);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 2.2));
@@ -103,10 +149,19 @@ const key = new THREE.DirectionalLight(0xffffff, 1.4);
 key.position.set(3, 5, 4);
 scene.add(key);
 
+const panelsEl = document.getElementById('panels');
+// The video recorder, while a recording runs.
+let recorder = null;
+
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h);
   camera.aspect = w / h;
+  // The panels cover the left of the window, so the model is centred in
+  // what is left of it, as long as that is a fair share.
+  let covered = panelsEl.getBoundingClientRect().right;
+  if (!(covered > 0) || covered > w * 0.6 || recorder) covered = 0;
+  camera.setViewOffset(w, h, -covered / 2, 0, w, h);
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
@@ -118,13 +173,15 @@ let dragging = false, lx = 0, ly = 0;
 renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
 addEventListener('pointerup', () => dragging = false);
 addEventListener('pointermove', e => {
-  if (!dragging) return;
+  // While a sequence plays, the rows hold the camera.
+  if (!dragging || playing) return;
   yaw -= (e.clientX - lx) * 0.01; pitch += (e.clientY - ly) * 0.01;
   pitch = Math.max(-1.4, Math.min(1.4, pitch));
   lx = e.clientX; ly = e.clientY;
 });
 renderer.domElement.addEventListener('wheel', e => {
   e.preventDefault();
+  if (playing) return;
   dist *= (1 + Math.sign(e.deltaY) * 0.1);
   dist = Math.max(0.1, Math.min(2000, dist));
 }, { passive: false });
@@ -224,14 +281,251 @@ function glowMaterial(material) {
   });
 }
 
+function startClip(i) {
+  mixer.stopAllAction();
+  mixer.clipAction(clips[i]).reset().play();
+}
+
 function playClip(i) {
   if (!mixer || !clips[i]) return;
-  mixer.stopAllAction();
-  const action = mixer.clipAction(clips[i]);
-  action.reset().play();
+  stopSequence();
+  startClip(i);
   current = i;
   renderList(searchEl.value);
 }
+
+// The sequence: animations played one after another, each for a set
+// time. A time longer than the animation loops it, a shorter one cuts
+// it off.
+const seqListEl = document.getElementById('seqlist');
+const seqTotalEl = document.getElementById('seqtotal');
+const seqButtons = {};
+for (const id of ['seqadd', 'seqdel', 'sequp', 'seqdown', 'seqplay', 'seqstop', 'seqview', 'seqrec']) {
+  seqButtons[id] = document.getElementById(id);
+}
+// One row may run ten minutes at most, and there may be 500 rows.
+const MAX_ROW_MS = 600000;
+const MAX_ROWS = 500;
+let sequence = [];   // { clip, amount, unit: 'ms' | 's', view: { yaw, pitch, dist } }
+let chosenRow = -1;
+let playing = null;  // { row, left } while the sequence runs; left in seconds
+let rowSerial = 0;
+
+function rowMs(row) {
+  const ms = row.unit === 's' ? row.amount * 1000 : row.amount;
+  return Math.max(1, Math.min(MAX_ROW_MS, ms));
+}
+
+// A whole number of the row's unit, kept inside what a row may run.
+function cleanAmount(text, unit) {
+  const most = unit === 's' ? MAX_ROW_MS / 1000 : MAX_ROW_MS;
+  const n = Number.parseInt(text, 10);
+  return Number.isFinite(n) ? Math.max(1, Math.min(most, n)) : 1;
+}
+
+function refreshSequenceBar() {
+  const total = sequence.reduce((sum, row) => sum + rowMs(row), 0);
+  seqTotalEl.textContent = sequence.length ? 'Total ' + (total / 1000).toFixed(1) + ' s' : '';
+  seqButtons.seqadd.disabled = current === null || sequence.length >= MAX_ROWS;
+  seqButtons.seqdel.disabled = chosenRow < 0;
+  seqButtons.sequp.disabled = chosenRow <= 0;
+  seqButtons.seqdown.disabled = chosenRow < 0 || chosenRow >= sequence.length - 1;
+  seqButtons.seqplay.disabled = sequence.length === 0 || playing !== null;
+  seqButtons.seqstop.disabled = playing === null;
+  seqButtons.seqview.disabled = chosenRow < 0 || playing !== null;
+  seqButtons.seqrec.disabled = sequence.length === 0 || playing !== null || !canRecord;
+}
+
+function renderSequence() {
+  seqListEl.textContent = '';
+  if (!sequence.length) {
+    const li = document.createElement('li');
+    li.id = 'seqempty';
+    li.textContent = 'Pick an animation and press \u2192 to add it.';
+    seqListEl.appendChild(li);
+  }
+  sequence.forEach((row, i) => {
+    const li = document.createElement('li');
+    if (i === chosenRow) li.classList.add('sel');
+    if (playing && playing.row === i) li.classList.add('playing');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = clips[row.clip].name;
+    name.title = clips[row.clip].name;
+    const amount = document.createElement('input');
+    amount.type = 'number';
+    amount.min = '1';
+    amount.step = '1';
+    amount.value = String(row.amount);
+    amount.setAttribute('aria-label', 'How long ' + clips[row.clip].name + ' plays');
+    amount.addEventListener('change', () => {
+      row.amount = cleanAmount(amount.value, row.unit);
+      amount.value = String(row.amount);
+      refreshSequenceBar();
+    });
+    li.append(name, amount);
+    const group = 'unit' + (rowSerial++);
+    for (const unit of ['ms', 's']) {
+      const label = document.createElement('label');
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = group;
+      radio.checked = row.unit === unit;
+      radio.addEventListener('change', () => {
+        if (row.unit === unit) return;
+        // Keep the same length of time across the switch, to the
+        // nearest whole number of the new unit.
+        const ms = rowMs(row);
+        row.unit = unit;
+        row.amount = cleanAmount(String(unit === 's' ? Math.round(ms / 1000) : ms), unit);
+        amount.value = String(row.amount);
+        refreshSequenceBar();
+      });
+      label.append(radio, ' ' + unit);
+      li.appendChild(label);
+    }
+    li.addEventListener('click', e => {
+      if (e.target.closest('input, label')) return;
+      chosenRow = i;
+      // Show the view this row holds.
+      if (!playing) ({ yaw, pitch, dist } = row.view);
+      renderSequence();
+    });
+    seqListEl.appendChild(li);
+  });
+  const shown = seqListEl.querySelector('li.playing') || seqListEl.querySelector('li.sel');
+  if (shown) shown.scrollIntoView({ block: 'nearest' });
+  refreshSequenceBar();
+}
+
+function startRow(i) {
+  playing = { row: i, left: rowMs(sequence[i]) / 1000 };
+  startClip(sequence[i].clip);
+  renderSequence();
+}
+
+function stopSequence() {
+  if (!playing) return;
+  playing = null;
+  finishRecording();
+  if (current !== null) startClip(current);
+  renderSequence();
+}
+
+// Moves the sequence on by `dt` seconds and returns how much of `dt` the
+// mixer should still play, so a row never runs past its time.
+function stepSequence(dt) {
+  if (!playing) return dt;
+  while (dt >= playing.left) {
+    // Finish this row exactly, then go to the next.
+    mixer.update(playing.left);
+    dt -= playing.left;
+    const next = playing.row + 1;
+    if (next >= sequence.length) {
+      stopSequence();
+      return 0;
+    }
+    startRow(next);
+  }
+  playing.left -= dt;
+  // The camera glides from this row's view to the next row's over the
+  // row's time; the last row holds its own.
+  const row = sequence[playing.row];
+  const from = row.view;
+  const to = (sequence[playing.row + 1] || row).view;
+  const t = 1 - playing.left / (rowMs(row) / 1000);
+  yaw = from.yaw + (to.yaw - from.yaw) * t;
+  pitch = from.pitch + (to.pitch - from.pitch) * t;
+  dist = from.dist + (to.dist - from.dist) * t;
+  return dt;
+}
+
+// Recording: the browser films the canvas while the sequence plays once.
+const VIDEO_TYPES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+const videoType = typeof MediaRecorder === 'undefined' ? undefined
+  : VIDEO_TYPES.find(type => MediaRecorder.isTypeSupported(type));
+const canRecord = videoType !== undefined && typeof renderer.domElement.captureStream === 'function';
+function finishRecording() {
+  if (!recorder) return;
+  const done = recorder;
+  recorder = null;
+  done.stop();
+  scene.background = BACKGROUND;
+  resize();
+}
+
+function startRecording() {
+  if (!canRecord || !mixer || !sequence.length || playing) return;
+  const chunks = [];
+  try {
+    recorder = new MediaRecorder(renderer.domElement.captureStream(60), { mimeType: videoType });
+  } catch (err) {
+    recorder = null;
+    statusEl.textContent = 'This browser could not start a recording: ' + (err && err.message ? err.message : err);
+    return;
+  }
+  recorder.addEventListener('dataavailable', e => { if (e.data.size) chunks.push(e.data); });
+  recorder.addEventListener('stop', () => {
+    const url = URL.createObjectURL(new Blob(chunks, { type: videoType }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'sequence.' + (videoType.startsWith('video/mp4') ? 'mp4' : 'webm');
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    statusEl.textContent = 'Saved the recording.';
+  });
+  statusEl.textContent = 'Recording. It stops by itself at the end of the sequence.';
+  // The film has no panels in it, so the model goes back to the middle.
+  resize();
+  if (document.getElementById('seqclear').checked) {
+    scene.background = null;
+    renderer.setClearColor(0x000000, 0);
+  }
+  recorder.start();
+  startRow(0);
+}
+
+seqButtons.seqadd.addEventListener('click', () => {
+  if (current === null || !clips[current] || sequence.length >= MAX_ROWS) return;
+  const ms = Math.round(clips[current].duration * 1000);
+  sequence.push({
+    clip: current,
+    amount: cleanAmount(String(ms), 'ms'),
+    unit: 'ms',
+    view: { yaw, pitch, dist },
+  });
+  chosenRow = sequence.length - 1;
+  renderSequence();
+});
+seqButtons.seqdel.addEventListener('click', () => {
+  if (chosenRow < 0) return;
+  stopSequence();
+  sequence.splice(chosenRow, 1);
+  chosenRow = Math.min(chosenRow, sequence.length - 1);
+  renderSequence();
+});
+function moveRow(by) {
+  const to = chosenRow + by;
+  if (chosenRow < 0 || to < 0 || to >= sequence.length) return;
+  stopSequence();
+  [sequence[chosenRow], sequence[to]] = [sequence[to], sequence[chosenRow]];
+  chosenRow = to;
+  renderSequence();
+}
+seqButtons.sequp.addEventListener('click', () => moveRow(-1));
+seqButtons.seqdown.addEventListener('click', () => moveRow(1));
+seqButtons.seqplay.addEventListener('click', () => {
+  if (!mixer || !sequence.length) return;
+  startRow(0);
+});
+seqButtons.seqstop.addEventListener('click', stopSequence);
+seqButtons.seqview.addEventListener('click', () => {
+  if (chosenRow < 0 || playing) return;
+  sequence[chosenRow].view = { yaw, pitch, dist };
+  statusEl.textContent = 'Row ' + (chosenRow + 1) + ' holds this view.';
+});
+seqButtons.seqrec.addEventListener('click', startRecording);
+refreshSequenceBar();
 
 function renderList(q) {
   q = q.trim().toLowerCase();
@@ -246,9 +540,12 @@ function renderList(q) {
     name.textContent = clip.name;
     li.appendChild(name);
     li.addEventListener('click', () => playClip(i));
+    // A double click sends it straight to the sequence.
+    li.addEventListener('dblclick', () => seqButtons.seqadd.click());
     listEl.appendChild(li);
   });
   emptyEl.hidden = shown !== 0;
+  refreshSequenceBar();
 }
 
 searchEl.addEventListener('input', () => renderList(searchEl.value));
@@ -280,7 +577,8 @@ new GLTFLoader().load(GLB_URL, gltf => {
     statusEl.textContent = clips.length + ' animation' + (clips.length === 1 ? '' : 's') + '. Drag to orbit, scroll to zoom.';
   } else {
     statusEl.textContent = 'No animations in this model. Drag to orbit, scroll to zoom.';
-    document.getElementById('panel').style.display = 'none';
+    panelsEl.style.display = 'none';
+    resize();
   }
   renderList('');
 }, xhr => {
@@ -291,7 +589,7 @@ new GLTFLoader().load(GLB_URL, gltf => {
 
 function animate() {
   requestAnimationFrame(animate);
-  if (mixer) mixer.update(clock.getDelta());
+  if (mixer) mixer.update(stepSequence(clock.getDelta()));
   placeCamera();
   renderer.render(scene, camera);
 }
