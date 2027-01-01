@@ -266,18 +266,21 @@ function smoothNormals(geometry) {
 // over as userData. Without this a glow draws as a solid square. A glow
 // is also unlit: a lit one picks up the lamp's sheen on its black
 // background, and adding that draws the square again in grey.
+// Each is [colour source, colour destination, adds light]. The ones that
+// add light are drawn by the shader below; the others darken what is
+// behind and leave its alpha alone.
 const BLENDS = {
-  add: [THREE.OneFactor, THREE.OneFactor],
-  add_alpha: [THREE.SrcAlphaFactor, THREE.OneFactor],
-  mod: [THREE.DstColorFactor, THREE.ZeroFactor],
-  mod2x: [THREE.DstColorFactor, THREE.SrcColorFactor],
+  add: [THREE.OneFactor, THREE.OneFactor, true],
+  add_alpha: [THREE.OneFactor, THREE.OneFactor, true],
+  mod: [THREE.DstColorFactor, THREE.ZeroFactor, false],
+  mod2x: [THREE.DstColorFactor, THREE.SrcColorFactor, false],
 };
 
 function glowMaterial(material) {
   const word = material.userData && material.userData.blend;
   if (!Object.hasOwn(BLENDS, word)) return material;
-  const [src, dst] = BLENDS[word];
-  return new THREE.MeshBasicMaterial({
+  const [src, dst, light] = BLENDS[word];
+  const glow = new THREE.MeshBasicMaterial({
     name: material.name,
     map: material.map,
     side: material.side,
@@ -287,7 +290,27 @@ function glowMaterial(material) {
     blendEquation: THREE.AddEquation,
     blendSrc: src,
     blendDst: dst,
+    // Over a clear background the picture's alpha matters. Light covers
+    // what is behind it only as far as it is bright, and a part that
+    // darkens covers nothing. Written plainly, a glow's square would come
+    // out solid in a recording.
+    blendSrcAlpha: light ? THREE.OneMinusDstAlphaFactor : THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
   });
+  if (light) {
+    const scaled = word === 'add_alpha';
+    glow.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <colorspace_fragment>',
+        '#include <colorspace_fragment>\n'
+          + (scaled ? 'gl_FragColor.rgb *= gl_FragColor.a;\n' : '')
+          + 'gl_FragColor.a = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b));',
+      );
+    };
+    // The two kinds compile to different shaders.
+    glow.customProgramCacheKey = () => 'rd-glow-' + word;
+  }
+  return glow;
 }
 
 function startClip(i) {
