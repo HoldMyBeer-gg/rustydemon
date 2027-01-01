@@ -22,7 +22,12 @@
   button { font: inherit; color: #e7e9ee; background: #262b39; border: 1px solid #3a4152;
     border-radius: 7px; padding: 5px 10px; cursor: pointer; }
   button:hover:not(:disabled) { background: #2f3547; }
+  button:active:not(:disabled) { background: #3a4260; transform: translateY(1px); }
   button:disabled { opacity: .4; cursor: default; }
+  button.done, button.done:hover:not(:disabled) { background: #1f5a33; border-color: #6fe08a;
+    color: #d9ffe3; }
+  #seqlist li.noted { animation: noted 1s ease-out; }
+  @keyframes noted { from { background: #6fe08a55; } }
   #seqlist { list-style: none; margin: 0; padding: 0; height: 46vh; overflow-y: auto;
     border: 1px solid #333846; border-radius: 7px; background: #10121a80; }
   #seqlist li { padding: 5px 8px; display: flex; align-items: center; gap: 6px;
@@ -35,6 +40,9 @@
     border: 1px solid #3a4152; background: #10121a; color: #e7e9ee; }
   #seqlist li label { color: #aab0be; font-size: 12px; cursor: pointer; white-space: nowrap; }
   #seqempty { color: #6b7280; padding: 8px 9px; }
+  #seqview { min-width: 84px; }
+  #seqsave { min-width: 82px; }
+  #seqrec { min-width: 70px; }
   #seqbar { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
   #seqclearlabel { color: #aab0be; font-size: 12px; cursor: pointer; }
   #seqtotal { margin-left: auto; color: #6b7280; font-size: 12px;
@@ -473,6 +481,23 @@ function stepSequence(dt) {
   return dt;
 }
 
+// Shows on the button itself that a press did something: it turns green
+// and says `word` for a moment, then goes back.
+const flashing = new Map();
+function flash(button, word) {
+  const running = flashing.get(button);
+  const label = running ? running.label : button.textContent;
+  if (running) clearTimeout(running.timer);
+  button.textContent = word;
+  button.classList.add('done');
+  const timer = setTimeout(() => {
+    button.textContent = label;
+    button.classList.remove('done');
+    flashing.delete(button);
+  }, 1200);
+  flashing.set(button, { label, timer });
+}
+
 // Recording: the browser films the canvas while the sequence plays once.
 const VIDEO_TYPES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
 const videoType = typeof MediaRecorder === 'undefined' ? undefined
@@ -506,6 +531,7 @@ function startRecording() {
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     statusEl.textContent = 'Saved the recording.';
+    flash(seqButtons.seqrec, 'Saved');
   });
   statusEl.textContent = 'Recording. It stops by itself at the end of the sequence.';
   // The film has no panels in it, so the model goes back to the middle.
@@ -556,6 +582,13 @@ seqButtons.seqview.addEventListener('click', () => {
   if (chosenRow < 0 || playing) return;
   sequence[chosenRow].view = { yaw, pitch, dist };
   statusEl.textContent = 'Row ' + (chosenRow + 1) + ' holds this view.';
+  flash(seqButtons.seqview, 'View set');
+  const row = seqListEl.children[chosenRow];
+  if (row) {
+    row.classList.remove('noted');
+    void row.offsetWidth;  // lets the same row pulse twice in a row
+    row.classList.add('noted');
+  }
 });
 seqButtons.seqrec.addEventListener('click', startRecording);
 
@@ -813,6 +846,7 @@ seqButtons.seqsave.addEventListener('click', () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   statusEl.textContent = 'Saved the sequence as a glb.';
+  flash(seqButtons.seqsave, 'Saved');
 });
 refreshSequenceBar();
 
