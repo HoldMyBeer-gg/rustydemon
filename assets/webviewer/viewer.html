@@ -426,10 +426,17 @@ function renderSequence() {
       li.appendChild(label);
     }
     li.addEventListener('click', e => {
-      if (e.target.closest('input, label')) return;
+      const same = chosenRow === i;
       chosenRow = i;
       // Show the view this row holds.
-      if (!playing) ({ yaw, pitch, dist } = row.view);
+      if (!playing && !same) ({ yaw, pitch, dist } = row.view);
+      if (e.target.closest('input, label')) {
+        // A press on the row's own controls chooses the row too, but the
+        // list is not rebuilt, or the box being typed in would be lost.
+        for (const other of seqListEl.children) other.classList.toggle('sel', other === li);
+        refreshSequenceBar();
+        return;
+      }
       renderSequence();
     });
     seqListEl.appendChild(li);
