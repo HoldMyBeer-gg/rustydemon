@@ -437,6 +437,8 @@ pub fn build_with(filename: &str, header: &[u8], by_name: ByName) -> PreviewOutp
             Ok(gltf::to_glb(&rigged(&mesh, textures, &blends)))
         }),
     });
+    // The same model as one page that opens in a browser.
+    super::web_page::offer(&mut out.extra_exports);
     out.mesh3d = Some(cpu);
     out.text = Some(text);
     out

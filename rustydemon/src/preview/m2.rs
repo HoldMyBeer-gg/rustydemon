@@ -593,10 +593,7 @@ impl PreviewPlugin for M2Preview {
             }),
         });
         // The same model as one page that opens in a browser.
-        if let Some(glb) = out.extra_exports.last() {
-            let page = super::web_page::action(glb);
-            out.extra_exports.push(page);
-        }
+        super::web_page::offer(&mut out.extra_exports);
 
         let batch_count = mesh.batches.len();
         out.mesh3d = Some(mesh);

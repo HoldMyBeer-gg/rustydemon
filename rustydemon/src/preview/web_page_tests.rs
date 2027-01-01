@@ -1,6 +1,6 @@
 //! The single-file web page export.
 
-use super::web_page::{action, base64, page, MODULES};
+use super::web_page::{action, base64, offer, page, MODULES};
 use super::ExportAction;
 use std::sync::Arc;
 
@@ -182,4 +182,34 @@ fn a_failed_glb_export_fails_the_web_page_too() {
     let web = action(&glb_action(Err("no mesh".into())));
     let err = (web.build)(b"raw", std::path::Path::new("out.html")).unwrap_err();
     assert_eq!(err, "no mesh");
+}
+
+#[test]
+fn a_glb_export_is_offered_as_a_web_page_too() {
+    let mut exports = vec![glb_action(Ok(b"glTF".to_vec()))];
+    offer(&mut exports);
+    let labels: Vec<_> = exports.iter().map(|e| e.label).collect();
+    assert_eq!(labels, ["Export As glTF (rigged)", "Export As web page"]);
+}
+
+#[test]
+fn only_a_glb_export_gets_a_web_page() {
+    // Nothing to wrap.
+    let mut none = Vec::new();
+    offer(&mut none);
+    assert!(none.is_empty());
+    // The last export is not a model a browser can show.
+    let mut obj = vec![ExportAction {
+        label: "Export As OBJ",
+        default_extension: "obj",
+        filter_name: "Wavefront OBJ",
+        build: Arc::new(|_raw, _path| Ok(Vec::new())),
+    }];
+    offer(&mut obj);
+    assert_eq!(obj.len(), 1);
+    // Asking twice does not offer it twice.
+    let mut twice = vec![glb_action(Ok(b"glTF".to_vec()))];
+    offer(&mut twice);
+    offer(&mut twice);
+    assert_eq!(twice.len(), 2);
 }

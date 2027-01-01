@@ -1198,6 +1198,8 @@ impl PreviewPlugin for M3Preview {
                     Ok(gltf::to_glb(&out))
                 }),
             });
+            // The same model as one page that opens in a browser.
+            super::web_page::offer(&mut out.extra_exports);
         }
         out
     }

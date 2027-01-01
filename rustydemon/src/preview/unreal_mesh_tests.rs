@@ -165,7 +165,14 @@ fn the_most_detailed_level_is_drawn() {
     assert!(text.contains("1 triangle"), "{text}");
     assert!(text.contains("2 levels of detail"), "{text}");
     let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
-    assert_eq!(labels, ["Export As OBJ", "Export As glTF (rigged)"]);
+    assert_eq!(
+        labels,
+        [
+            "Export As OBJ",
+            "Export As glTF (rigged)",
+            "Export As web page"
+        ]
+    );
 }
 
 #[test]
@@ -242,7 +249,8 @@ fn a_material_is_painted_with_its_colour_texture() {
         [
             "Export As OBJ",
             "Export As OBJ + MTL",
-            "Export As glTF (rigged)"
+            "Export As glTF (rigged)",
+            "Export As web page"
         ]
     );
 }
@@ -528,7 +536,14 @@ fn a_mesh_can_be_exported_rigged() {
     let (header, second) = a_mesh(&[triangle()]);
     let out = build(PATH, &header, &[(SECOND, &second)]);
     let labels: Vec<_> = out.extra_exports.iter().map(|e| e.label).collect();
-    assert_eq!(labels, ["Export As OBJ", "Export As glTF (rigged)"]);
+    assert_eq!(
+        labels,
+        [
+            "Export As OBJ",
+            "Export As glTF (rigged)",
+            "Export As web page"
+        ]
+    );
     let glb = (out.extra_exports[1].build)(&header, std::path::Path::new("out")).unwrap();
     assert!(glb.starts_with(b"glTF"));
     let text = String::from_utf8_lossy(&glb);

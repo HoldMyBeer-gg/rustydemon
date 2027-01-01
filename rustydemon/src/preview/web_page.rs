@@ -91,3 +91,14 @@ pub fn action(glb: &super::ExportAction) -> super::ExportAction {
         }),
     }
 }
+
+/// Adds the web page export after the last export, when that one builds
+/// a `.glb`.
+pub fn offer(exports: &mut Vec<super::ExportAction>) {
+    if let Some(last) = exports.last() {
+        if last.default_extension == "glb" {
+            let page = action(last);
+            exports.push(page);
+        }
+    }
+}

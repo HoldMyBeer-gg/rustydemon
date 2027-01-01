@@ -577,6 +577,8 @@ impl PreviewPlugin for MdxPreview {
                 Ok(gltf::to_glb(&to_gltf(&without_glows(&for_gltf), &name)?))
             }),
         });
+        // The same model as one page that opens in a browser.
+        super::web_page::offer(&mut out.extra_exports);
         out.mesh3d = Some(mesh);
         out
     }
