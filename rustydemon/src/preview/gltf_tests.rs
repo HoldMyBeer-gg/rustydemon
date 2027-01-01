@@ -364,3 +364,58 @@ fn bind_matrices_that_do_not_match_the_bones_are_ignored() {
     m.parts[0].skin = vec![[(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]; 3];
     assert!(!holds(bin(&to_glb(&m)), &[9.0; 16]));
 }
+
+#[test]
+fn a_glow_names_its_blend_for_a_viewer_that_can_add() {
+    use super::Blend;
+    // glTF cannot say "add this to what is behind", so the material
+    // carries the word in its extras for a viewer that can.
+    let written = |blend| {
+        let m = Model {
+            parts: vec![blended("orb", blend)],
+            textures: vec![("orb".into(), vec![0x89, b'P', b'N', b'G'])],
+            ..Default::default()
+        };
+        json(&to_glb(&m))
+    };
+    for (blend, word) in [
+        (Blend::Add, "add"),
+        (Blend::AddAlpha, "add_alpha"),
+        (Blend::Mod, "mod"),
+        (Blend::Mod2x, "mod2x"),
+    ] {
+        let j = written(blend);
+        let said = format!("\"extras\":{{\"blend\":\"{word}\"}}");
+        assert!(materials(&j).contains(&said), "{blend:?} {j}");
+    }
+    for blend in [Blend::Opaque, Blend::AlphaKey, Blend::Alpha] {
+        assert!(!written(blend).contains("extras"), "{blend:?}");
+    }
+}
+
+#[test]
+fn a_texture_drawn_solid_and_as_a_glow_gets_a_material_for_each() {
+    use super::Blend;
+    let m = Model {
+        parts: vec![
+            blended("eye", Blend::Add),
+            blended("eye", Blend::Opaque),
+            blended("eye", Blend::Mod),
+        ],
+        textures: vec![("eye".into(), vec![0x89, b'P', b'N', b'G'])],
+        ..Default::default()
+    };
+    let j = json(&to_glb(&m));
+    let all = materials(&j);
+    assert_eq!(all.matches("\"name\"").count(), 3, "{all}");
+    let at = |name: &str| {
+        all.find(&format!("\"name\":\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} in {all}"))
+    };
+    // The solid one first and plainly named.
+    assert!(at("eye") < at("eye_add") && at("eye_add") < at("eye_mod"));
+    assert_eq!(all.matches("extras").count(), 2, "{all}");
+    // Each part points at its own: the glow at 1, the solid at 0.
+    let first = j.find("\"material\":").expect("a material");
+    assert!(j[first..].starts_with("\"material\":1"), "{j}");
+}

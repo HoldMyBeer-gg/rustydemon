@@ -131,6 +131,35 @@ function frameModel(root) {
   camera.updateProjectionMatrix();
 }
 
+// glTF cannot say "add this to what is behind" or "multiply it", so the
+// export names those in the material's extras, which the loader hands
+// over as userData. Without this a glow draws as a solid square. A glow
+// is also unlit: a lit one picks up the lamp's sheen on its black
+// background, and adding that draws the square again in grey.
+const BLENDS = {
+  add: [THREE.OneFactor, THREE.OneFactor],
+  add_alpha: [THREE.SrcAlphaFactor, THREE.OneFactor],
+  mod: [THREE.DstColorFactor, THREE.ZeroFactor],
+  mod2x: [THREE.DstColorFactor, THREE.SrcColorFactor],
+};
+
+function glowMaterial(material) {
+  const word = material.userData && material.userData.blend;
+  if (!Object.hasOwn(BLENDS, word)) return material;
+  const [src, dst] = BLENDS[word];
+  return new THREE.MeshBasicMaterial({
+    name: material.name,
+    map: material.map,
+    side: material.side,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: src,
+    blendDst: dst,
+  });
+}
+
 function playClip(i) {
   if (!mixer || !clips[i]) return;
   mixer.stopAllAction();
@@ -168,6 +197,10 @@ searchEl.addEventListener('keydown', e => {
 
 new GLTFLoader().load(GLB_URL, gltf => {
   const root = gltf.scene;
+  root.traverse(node => {
+    if (Array.isArray(node.material)) node.material = node.material.map(glowMaterial);
+    else if (node.material) node.material = glowMaterial(node.material);
+  });
   scene.add(root);
   frameModel(root);
   clips = gltf.animations || [];

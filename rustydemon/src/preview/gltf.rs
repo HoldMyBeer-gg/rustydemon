@@ -62,6 +62,28 @@ pub fn alpha_mode(blend: super::Blend) -> Alpha {
     }
 }
 
+/// The word for a `blend` glTF cannot say, written in the material's
+/// `extras` as `blend`.  A viewer that knows it draws a glow as a glow;
+/// one that does not falls back on [`alpha_mode`].
+pub fn blend_word(blend: super::Blend) -> Option<&'static str> {
+    use super::Blend;
+    match blend {
+        Blend::Add => Some("add"),
+        Blend::AddAlpha => Some("add_alpha"),
+        Blend::Mod => Some("mod"),
+        Blend::Mod2x => Some("mod2x"),
+        Blend::Opaque | Blend::AlphaKey | Blend::Alpha => None,
+    }
+}
+
+/// How a part's material is drawn: what glTF says of it, and the word
+/// for the rest.
+type Way = (Alpha, Option<&'static str>);
+
+fn way_of(blend: super::Blend) -> Way {
+    (alpha_mode(blend), blend_word(blend))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Values {
     Translation(Vec<[f32; 3]>),
@@ -322,7 +344,7 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
     let mut images = Vec::new();
     let mut materials = Vec::new();
     // The texture and the way of each material, in step with them.
-    let mut material_of: Vec<(&str, Alpha)> = Vec::new();
+    let mut material_of: Vec<(&str, Way)> = Vec::new();
     // Identical images (one texture on several materials) are stored once.
     let mut stored: Vec<&[u8]> = Vec::new();
     for (name, png) in &m.textures {
@@ -339,34 +361,38 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
         };
         // One material for each way the texture is drawn, the solid one
         // first; one drawn no way at all is kept, solid.
-        let mut ways: Vec<Alpha> = m
+        let mut ways: Vec<Way> = m
             .parts
             .iter()
             .filter(|p| p.material.as_deref() == Some(name.as_str()))
-            .map(|p| alpha_mode(p.blend))
+            .map(|p| way_of(p.blend))
             .collect();
         ways.sort();
         ways.dedup();
         if ways.is_empty() {
-            ways.push(Alpha::Opaque);
+            ways.push((Alpha::Opaque, None));
         }
         let only = ways.len() == 1;
         for way in ways {
-            let (suffix, said) = match way {
+            let (suffix, said) = match way.0 {
                 Alpha::Opaque => ("", ""),
                 Alpha::Mask => ("_mask", ",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5"),
                 Alpha::Blend => ("_blend", ",\"alphaMode\":\"BLEND\""),
             };
-            let named = if only {
-                name.clone()
-            } else {
-                format!("{name}{suffix}")
+            let extras = way
+                .1
+                .map(|word| format!(",\"extras\":{{\"blend\":\"{word}\"}}"))
+                .unwrap_or_default();
+            let named = match (only, way.1) {
+                (true, _) => name.clone(),
+                (false, Some(word)) => format!("{name}_{word}"),
+                (false, None) => format!("{name}{suffix}"),
             };
             material_of.push((name.as_str(), way));
             // Two-sided: WoW draws cloth, hair and capes from both faces,
             // so without this a robe's back is culled and shows through.
             materials.push(format!(
-                "{{\"name\":{},\"doubleSided\":true,\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{image}}},\"metallicFactor\":0,\"roughnessFactor\":0.9}}{said}}}",
+                "{{\"name\":{},\"doubleSided\":true,\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{image}}},\"metallicFactor\":0,\"roughnessFactor\":0.9}}{said}{extras}}}",
                 quote(&named)
             ));
         }
@@ -441,7 +467,7 @@ pub fn to_glb(m: &Model) -> Vec<u8> {
             .material
             .as_ref()
             .and_then(|mat| {
-                let way = alpha_mode(part.blend);
+                let way = way_of(part.blend);
                 material_of
                     .iter()
                     .position(|(name, w)| name == mat && *w == way)
