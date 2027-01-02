@@ -3844,7 +3844,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustydemon"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -3873,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-blp2"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-frostbite"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -3908,21 +3908,21 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-gawb"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustydemon-gr2"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustydemon-lib"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bitflags 2.13.2",
  "flate2",
@@ -3940,14 +3940,14 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-mdx"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustydemon-messiah"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "rustydemon-mpk",
  "thiserror 2.0.21",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-mpk"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "lz4_flex",
  "md-5",
@@ -3964,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-myp"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "flate2",
  "ruzstd",
@@ -3973,14 +3973,14 @@ dependencies = [
 
 [[package]]
 name = "rustydemon-oodle"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustydemon-unreal"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "aes",
  "flate2",
