@@ -12,7 +12,7 @@ categories           = ["parser-implementations", "game-development"]
 
 [dependencies]
 thiserror = "2"
-rustydemon-mpk = { version = "0.12.0", path = "../rustydemon-mpk" }
+rustydemon-mpk = { version = "0.13.0", path = "../rustydemon-mpk" }
 
 [dev-dependencies]
 lz4_flex = "0.11"
