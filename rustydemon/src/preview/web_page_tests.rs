@@ -166,11 +166,14 @@ fn the_page_can_say_a_recording_will_not_be_clear() {
     assert!(html.contains("'Black background'"));
     assert!(html.contains("async function recordingKeepsClear()"));
     // It films with the type the real recording uses, or it answers for
-    // a different recorder.
+    // a different recorder. The function ends at the first line that is
+    // only a brace; lines() does not care how the checkout ends them.
     let check = &html[html
         .find("async function recordingKeepsClear()")
         .expect("the check")..];
-    assert!(check[..check.find("\n}\n").expect("its end")].contains("mimeType: videoType"));
+    let body: Vec<&str> = check.lines().take_while(|line| *line != "}").collect();
+    assert!(body.len() < check.lines().count(), "the check has an end");
+    assert!(body.iter().any(|line| line.contains("mimeType: videoType")));
 }
 
 fn glb_action(result: Result<Vec<u8>, String>) -> ExportAction {
